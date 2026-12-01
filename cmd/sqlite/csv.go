@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/pathsec"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -133,7 +134,7 @@ func handleExportCSV(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	}
 	published = true
 
-	return jsonResult(map[string]any{
+	return core.JSONResult(map[string]any{
 		"path":    destRel,
 		"rows":    written,
 		"columns": cols,

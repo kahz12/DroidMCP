@@ -576,3 +576,41 @@ func TestDisableToolsRejectsUnknownNames(t *testing.T) {
 		t.Error("echo was removed although the list was rejected")
 	}
 }
+
+// http.ResponseController must reach the connection through the recorder, or
+// the write deadlines mcp-go sets on streams would silently do nothing.
+func TestStatusRecorderSupportsResponseController(t *testing.T) {
+	var deadlineErr error
+	h := requestLogger(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadlineErr = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Minute))
+	}))
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if deadlineErr != nil {
+		t.Fatalf("SetWriteDeadline through the recorder: %v", deadlineErr)
+	}
+}
+
+// Keys of any length are compared, and only the right one passes.
+func TestAuthMiddlewareKeyLengths(t *testing.T) {
+	h := authMiddleware("correct-horse-battery-staple", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for key, want := range map[string]int{
+		"correct-horse-battery-staple":  http.StatusOK,
+		"correct-horse-battery-stapl":   http.StatusUnauthorized,
+		"correct-horse-battery-staples": http.StatusUnauthorized,
+		"x":                             http.StatusUnauthorized,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		req.Header.Set(authHeader, key)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("key %q: status %d, want %d", key, w.Code, want)
+		}
+	}
+}

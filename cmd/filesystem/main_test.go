@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/kahz12/droidmcp/internal/config"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -612,4 +614,105 @@ func mustCall(h func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult,
 		panic(err)
 	}
 	return res
+}
+
+// read_file_lines is held to the same memory cap as read_file.
+func TestReadFileLinesMaxBytes(t *testing.T) {
+	root := withRoot(t)
+	orig := maxReadBytes
+	maxReadBytes = 8
+	t.Cleanup(func() { maxReadBytes = orig })
+	if err := os.WriteFile(filepath.Join(root, "lines.txt"), []byte("aaa\nbbb\nccc\nddd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// "aaa\nbbb\n" is exactly the cap.
+	got, isErr := resultText(t, mustCall(handleReadFileLines, map[string]any{"path": "lines.txt", "start": 1, "end": 2}))
+	if isErr || got != "aaa\nbbb\n" {
+		t.Fatalf("range within the cap: got %q (error %v)", got, isErr)
+	}
+	got, isErr = resultText(t, mustCall(handleReadFileLines, map[string]any{"path": "lines.txt", "start": 1}))
+	if !isErr || !strings.Contains(got, "max read size") {
+		t.Fatalf("range over the cap: got %q (error %v)", got, isErr)
+	}
+	if got, isErr := resultText(t, mustCall(handleReadFileLines, map[string]any{"path": "lines.txt", "start": 3})); isErr || got != "ccc\nddd\n" {
+		t.Fatalf("a later range within the cap: got %q (error %v)", got, isErr)
+	}
+}
+
+// Opening a FIFO for reading blocks until a writer appears; the read tools
+// refuse it instead of hanging.
+func TestReadToolsRefuseFIFO(t *testing.T) {
+	root := withRoot(t)
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe"), 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	for name, call := range map[string]func() *mcp.CallToolResult{
+		"read_file": func() *mcp.CallToolResult { return mustCall(handleReadFile, map[string]any{"path": "pipe"}) },
+		"read_file_lines": func() *mcp.CallToolResult {
+			return mustCall(handleReadFileLines, map[string]any{"path": "pipe", "start": 1})
+		},
+		"copy_file": func() *mcp.CallToolResult {
+			return mustCall(handleCopyFile, map[string]any{"source": "pipe", "destination": "copy"})
+		},
+	} {
+		done := make(chan *mcp.CallToolResult, 1)
+		go func() { done <- call() }()
+		select {
+		case res := <-done:
+			if text, isErr := resultText(t, res); !isErr || !strings.Contains(text, "not a regular file") {
+				t.Errorf("%s: got %q (error %v)", name, text, isErr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s blocked on a FIFO", name)
+		}
+	}
+}
+
+func TestSearchFilesMissingRoot(t *testing.T) {
+	withRoot(t)
+	text, isErr := resultText(t, mustCall(handleSearchFiles, map[string]any{"root": "no-such-dir", "pattern": "*"}))
+	if !isErr || !strings.Contains(text, "no such file") {
+		t.Fatalf("got %q (error %v), want an error naming the missing directory", text, isErr)
+	}
+}
+
+// A read-only directory is copied with its contents and keeps its mode.
+func TestCopyDirReadOnlySource(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	root := withRoot(t)
+	src := filepath.Join(root, "ro")
+	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sub", "a.txt"), []byte("hola"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(src, "sub"), src} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, d := range []string{"ro", "ro/sub", "copy", "copy/sub"} {
+			_ = os.Chmod(filepath.Join(root, d), 0o755)
+		}
+	})
+
+	if text, isErr := resultText(t, mustCall(handleCopyFile, map[string]any{"source": "ro", "destination": "copy"})); isErr {
+		t.Fatalf("copy failed: %s", text)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "copy", "sub", "a.txt")); err != nil || string(data) != "hola" {
+		t.Fatalf("copied file: %q, %v", data, err)
+	}
+	for _, d := range []string{"copy", "copy/sub"} {
+		info, err := os.Stat(filepath.Join(root, d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm&0o200 != 0 {
+			t.Errorf("%s: mode %v, want the source's read-only mode", d, perm)
+		}
+	}
 }

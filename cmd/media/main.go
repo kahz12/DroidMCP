@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+
 	// Register the standard decoders so image.DecodeConfig can report
 	// dimensions for the common formats without pulling in any dependency.
 	_ "image/gif"
@@ -219,7 +220,13 @@ func handleListMedia(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 		errStop := errors.New("stop: max_results reached")
 		walkErr := filepath.WalkDir(base, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				return nil // skip entries we cannot stat (permission, race)
+				// A base directory that cannot be read is the caller's mistake
+				// and must say so; below it, skip entries we cannot stat
+				// (permission, race).
+				if p == base {
+					return walkErr
+				}
+				return nil
 			}
 			if d.IsDir() {
 				return nil
@@ -313,6 +320,10 @@ func handleGetMetadata(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	if info.IsDir() {
 		return mcp.NewToolResultError("path is a directory"), nil
 	}
+	// exiftool would block reading a FIFO until its timeout.
+	if !info.Mode().IsRegular() {
+		return mcp.NewToolResultError("path is not a regular file"), nil
+	}
 
 	name := filepath.Base(full)
 	meta := mediaMeta{
@@ -346,7 +357,7 @@ func handleGetMetadata(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 // imageDimensions reports width/height for images the stdlib can decode a
 // header for, without decoding the full pixel data.
 func imageDimensions(path string) (int, int, bool) {
-	f, err := os.Open(path)
+	f, err := pathsec.OpenRegular(path)
 	if err != nil {
 		return 0, 0, false
 	}
@@ -365,8 +376,8 @@ func attachExif(ctx context.Context, path string, meta *mediaMeta) {
 	if err := ensureTool(exiftoolBin(), installExiftoolHint); err != nil {
 		return
 	}
-	res, err := runTool(ctx, exiftoolBin(), []string{"-json", "-n", path}, 30*time.Second)
-	if err != nil || res.ExitCode != 0 || len(res.RawStdout) == 0 {
+	res := runTool(ctx, exiftoolBin(), []string{"-json", "-n", path}, 30*time.Second)
+	if res.Failed() || len(res.RawStdout) == 0 {
 		return
 	}
 	var records []map[string]any

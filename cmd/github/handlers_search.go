@@ -73,7 +73,7 @@ func handleSearchCode(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 			Repository: r.GetRepository().GetFullName(),
 		})
 	}
-	return jsonResult(searchResponse[codeHit]{
+	return core.JSONResult(searchResponse[codeHit]{
 		Total:             res.GetTotal(),
 		IncompleteResults: res.GetIncompleteResults(),
 		Items:             items,
@@ -97,7 +97,7 @@ func handleSearchIssues(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	for _, i := range res.Issues {
 		items = append(items, issueSummaryFrom(i))
 	}
-	return jsonResult(searchResponse[issueSummary]{
+	return core.JSONResult(searchResponse[issueSummary]{
 		Total:             res.GetTotal(),
 		IncompleteResults: res.GetIncompleteResults(),
 		Items:             items,

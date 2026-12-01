@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/google/go-github/v60/github"
@@ -73,7 +72,7 @@ func handleGetFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return jsonResult(fileResult{
+	return core.JSONResult(fileResult{
 		Path:     fileContent.GetPath(),
 		SHA:      fileContent.GetSHA(),
 		Size:     fileContent.GetSize(),
@@ -116,8 +115,7 @@ func handleCommitFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	var sha *string
 	created := true
 	if err != nil {
-		var errResp *github.ErrorResponse
-		if !errors.As(err, &errResp) || errResp.Response == nil || !notFound(err) {
+		if !notFound(err) {
 			return mcp.NewToolResultError(fmt.Sprintf("Error checking existing file: %v", err)), nil
 		}
 	} else if dirContent != nil {
@@ -148,5 +146,5 @@ func handleCommitFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 		out.SHA = resp.GetSHA()
 		out.HTMLURL = resp.GetHTMLURL()
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }

@@ -127,7 +127,7 @@ func TestLoadConfigRootIsFileNotDir(t *testing.T) {
 
 func TestLoadConfigPerServerDefaultPort(t *testing.T) {
 	resetEnv(t)
-	for server, want := range map[string]int{"filesystem": 3000, "termux": 3003, "llmproxy": 3012, "automation": 3013} {
+	for server, want := range map[string]int{"filesystem": 3000, "termux": 3003, "llmproxy": 3012, "automation": 3013, "calendar": 3014} {
 		cfg, err := LoadConfig(server)
 		if err != nil {
 			t.Fatalf("LoadConfig(%q): %v", server, err)

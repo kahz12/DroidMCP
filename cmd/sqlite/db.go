@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,14 +25,26 @@ const (
 	defaultMaxRows = 1000
 )
 
-// dbCache memoizes one *sql.DB per resolved database path so repeated tool calls
-// reuse a single connection pool instead of reopening the file each time. The
-// process is short-lived per request stream, so handles are intentionally never
-// evicted; they are released when the process exits.
+// dbCache memoizes one connection pool per database file and mode, so
+// repeated tool calls reuse it instead of reopening the file each time. Each
+// entry remembers which file it opened: SQLite keeps the open inode, so after
+// the file is deleted or replaced the pool would go on reading and writing a
+// file no longer at that path, and getDB opens a fresh one instead. A server
+// works with a handful of databases and each pool holds a single connection,
+// so the cache stays small for the life of the process.
 var (
 	dbMu    sync.Mutex
-	dbCache = map[string]*sql.DB{}
+	dbCache = map[string]cachedDB{}
 )
+
+type cachedDB struct {
+	db   *sql.DB
+	file os.FileInfo
+}
+
+// busyTimeoutMs is how long a connection waits on a lock held by another
+// process before failing with "database is locked".
+const busyTimeoutMs = 5000
 
 // getDB returns a ready connection pool for the database at absPath, opening it
 // on first use. When readOnly is set the pool is opened with SQLite's read-only
@@ -44,24 +56,20 @@ var (
 //
 // The pool is capped at a single open connection: SQLite serializes writers per
 // file, and one connection sidesteps "database is locked" races between
-// concurrent tool calls in this process. A busy_timeout is set so the rare
-// cross-process contention waits briefly instead of failing outright. Pools are
-// cached per (path, mode) and released when the process exits.
+// concurrent tool calls in this process. Pools are cached per (path, mode) and
+// released when the process exits, or when the file at the path changes.
 func getDB(absPath string, readOnly bool) (*sql.DB, error) {
 	dbMu.Lock()
 	defer dbMu.Unlock()
 	key := dbCacheKey(absPath, readOnly)
-	if db, ok := dbCache[key]; ok {
-		return db, nil
+	if c, ok := dbCache[key]; ok {
+		if current, err := os.Stat(absPath); err == nil && os.SameFile(c.file, current) {
+			return c.db, nil
+		}
+		_ = c.db.Close()
+		delete(dbCache, key)
 	}
-	dsn := absPath
-	if readOnly {
-		// URI form so the path is escaped safely (spaces and other characters)
-		// and mode=ro is honoured, opening the file read-only at the handle
-		// level. dbForQuery guarantees the file already exists.
-		dsn = (&url.URL{Scheme: "file", Path: absPath, RawQuery: "mode=ro"}).String()
-	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsnFor(absPath, readOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -72,12 +80,27 @@ func getDB(absPath string, readOnly bool) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+	file, err := os.Stat(absPath)
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	dbCache[key] = db
+	dbCache[key] = cachedDB{db: db, file: file}
 	return db, nil
+}
+
+// dsnFor builds the driver name for the database at absPath. It is always a
+// file: URI with the path escaped: the driver cuts a plain name at its first
+// '?' to read parameters, so "a?b.db" would open "a", a file securePath never
+// checked. The busy timeout is a DSN parameter so every connection the pool
+// opens gets it, not just the first. readOnly adds mode=ro.
+func dsnFor(absPath string, readOnly bool) string {
+	q := url.Values{}
+	q.Set("_busy_timeout", strconv.Itoa(busyTimeoutMs))
+	if readOnly {
+		q.Set("mode", "ro")
+	}
+	return (&url.URL{Scheme: "file", Path: absPath, RawQuery: q.Encode()}).String()
 }
 
 // dbCacheKey namespaces cached pools by mode so the read-only and read-write
@@ -107,14 +130,23 @@ func dbForQuery(rel string, readOnly bool) (*sql.DB, *mcp.CallToolResult) {
 		}
 		return nil, mcp.NewToolResultError(err.Error())
 	}
-	if info.IsDir() {
-		return nil, mcp.NewToolResultError(fmt.Sprintf("%q is a directory, not a database file", rel))
+	if !info.Mode().IsRegular() {
+		return nil, notADatabase(rel, info)
 	}
 	db, err := getDB(abs, readOnly)
 	if err != nil {
 		return nil, mcp.NewToolResultError(err.Error())
 	}
 	return db, nil
+}
+
+// notADatabase is the error for a path that is not a regular file. SQLite
+// would block reading a FIFO, so only regular files are opened.
+func notADatabase(rel string, info os.FileInfo) *mcp.CallToolResult {
+	if info.IsDir() {
+		return mcp.NewToolResultError(fmt.Sprintf("%q is a directory, not a database file", rel))
+	}
+	return mcp.NewToolResultError(fmt.Sprintf("%q is not a regular file, so not a database file", rel))
 }
 
 // callContext derives a context bounded by the request's timeout_seconds
@@ -248,8 +280,8 @@ func handleOpenDB(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		created = true
 	} else if statErr != nil {
 		return mcp.NewToolResultError(statErr.Error()), nil
-	} else if info.IsDir() {
-		return mcp.NewToolResultError(fmt.Sprintf("%q is a directory, not a database file", rel)), nil
+	} else if !info.Mode().IsRegular() {
+		return notADatabase(rel, info), nil
 	}
 
 	// SQLite cannot create the file in a missing directory; make the parent path
@@ -268,7 +300,7 @@ func handleOpenDB(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResu
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	return jsonResult(map[string]any{
+	return core.JSONResult(map[string]any{
 		"path":           rel,
 		"created":        created,
 		"sqlite_version": version,
@@ -321,7 +353,7 @@ func handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	return jsonResult(map[string]any{
+	return core.JSONResult(map[string]any{
 		"columns":   cols,
 		"rows":      data,
 		"count":     len(data),
@@ -366,7 +398,7 @@ func handleExecute(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if lastID, ierr := res.LastInsertId(); ierr == nil {
 		out["last_insert_id"] = lastID
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 // tableRow is one entry returned by list_tables.
@@ -408,7 +440,7 @@ func handleListTables(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	if err := rows.Err(); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 // columnInfo is one column entry returned by describe_table (PRAGMA table_info).
@@ -477,7 +509,7 @@ func handleDescribeTable(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	return jsonResult(map[string]any{
+	return core.JSONResult(map[string]any{
 		"table":   exists,
 		"columns": cols,
 	})
@@ -487,13 +519,4 @@ func handleDescribeTable(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 // quote by doubling it.
 func quoteIdent(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
-}
-
-// jsonResult marshals v and wraps it as an MCP text result.
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(data)), nil
 }

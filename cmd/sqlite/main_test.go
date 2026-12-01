@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/kahz12/droidmcp/internal/config"
@@ -45,16 +46,16 @@ func withRoot(t *testing.T) string {
 	}
 	t.Cleanup(func() {
 		dbMu.Lock()
-		for k, db := range dbCache {
-			_ = db.Close()
+		for k, c := range dbCache {
+			_ = c.db.Close()
 			delete(dbCache, k)
 		}
 		dbMu.Unlock()
 		os.RemoveAll(dir)
 	})
 	dbMu.Lock()
-	for k, db := range dbCache {
-		_ = db.Close()
+	for k, c := range dbCache {
+		_ = c.db.Close()
 		delete(dbCache, k)
 	}
 	dbMu.Unlock()
@@ -468,5 +469,93 @@ func TestExportCSVRejectsWriteAndSelfOverwrite(t *testing.T) {
 		"db": "app.db", "sql": "SELECT 1", "destination": "app.db",
 	})); !isErr {
 		t.Errorf("export_csv should refuse to overwrite the source database")
+	}
+}
+
+// call runs a handler and fails the test on an error result.
+func call(t *testing.T, h func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error), args map[string]any) string {
+	t.Helper()
+	text, isErr := resultText(t, mustCall(t, h, args))
+	if isErr {
+		t.Fatalf("%v: %s", args, text)
+	}
+	return text
+}
+
+// A database deleted while the server runs is created again by open_db, not
+// served from a pool that still holds the deleted file.
+func TestOpenDBAfterTheFileWasDeleted(t *testing.T) {
+	root := withRoot(t)
+	call(t, handleOpenDB, map[string]any{"db": "a.db"})
+	call(t, handleExecute, map[string]any{"db": "a.db", "sql": "CREATE TABLE t(x)"})
+	if err := os.Remove(filepath.Join(root, "a.db")); err != nil {
+		t.Fatal(err)
+	}
+	call(t, handleOpenDB, map[string]any{"db": "a.db"})
+	if _, err := os.Stat(filepath.Join(root, "a.db")); err != nil {
+		t.Fatalf("open_db did not create the file again: %v", err)
+	}
+	// A fresh database: the table from the deleted one is gone.
+	call(t, handleExecute, map[string]any{"db": "a.db", "sql": "CREATE TABLE t(x)"})
+}
+
+// A database replaced by another file is read from the new file.
+func TestQueryAfterTheFileWasReplaced(t *testing.T) {
+	root := withRoot(t)
+	for _, name := range []string{"a.db", "b.db"} {
+		call(t, handleOpenDB, map[string]any{"db": name})
+		call(t, handleExecute, map[string]any{"db": name, "sql": "CREATE TABLE t(x)"})
+		call(t, handleExecute, map[string]any{"db": name, "sql": "INSERT INTO t VALUES (?)", "args": []any{name}})
+	}
+	call(t, handleQuery, map[string]any{"db": "a.db", "sql": "SELECT x FROM t"})
+	if err := os.Rename(filepath.Join(root, "b.db"), filepath.Join(root, "a.db")); err != nil {
+		t.Fatal(err)
+	}
+	if text := call(t, handleQuery, map[string]any{"db": "a.db", "sql": "SELECT x FROM t"}); !strings.Contains(text, "b.db") {
+		t.Fatalf("query read the replaced file: %s", text)
+	}
+}
+
+// The driver reads parameters after a '?' in a plain file name; the path must
+// reach SQLite whole, so "a?b.db" is that file and not "a".
+func TestDatabaseNameWithQuestionMark(t *testing.T) {
+	root := withRoot(t)
+	call(t, handleOpenDB, map[string]any{"db": "a?b.db"})
+	if _, err := os.Stat(filepath.Join(root, "a?b.db")); err != nil {
+		t.Fatalf("a?b.db was not created: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a")); !os.IsNotExist(err) {
+		t.Fatalf("the name was cut at '?': %v", err)
+	}
+}
+
+// Every pool gets the busy timeout, read-only ones included.
+func TestBusyTimeoutOnBothPools(t *testing.T) {
+	withRoot(t)
+	call(t, handleOpenDB, map[string]any{"db": "a.db"})
+	if text := call(t, handleQuery, map[string]any{"db": "a.db", "sql": "PRAGMA busy_timeout"}); !strings.Contains(text, "5000") {
+		t.Errorf("read-only pool: %s", text)
+	}
+	db, err := getDB(filepath.Join(cfg.Root, "a.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ms int
+	if err := db.QueryRow("PRAGMA busy_timeout").Scan(&ms); err != nil || ms != busyTimeoutMs {
+		t.Errorf("read-write pool: busy_timeout %d, %v", ms, err)
+	}
+}
+
+// SQLite would block reading a FIFO, so it is not opened as a database.
+func TestFIFOIsNotADatabase(t *testing.T) {
+	root := withRoot(t)
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe.db"), 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	for _, h := range []func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error){handleOpenDB, handleListTables} {
+		text, isErr := resultText(t, mustCall(t, h, map[string]any{"db": "pipe.db"}))
+		if !isErr || !strings.Contains(text, "not a regular file") {
+			t.Errorf("got %q (error %v)", text, isErr)
+		}
 	}
 }

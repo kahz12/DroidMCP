@@ -18,6 +18,7 @@ import (
 	"github.com/kahz12/droidmcp/internal/config"
 	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/logger"
+	"github.com/kahz12/droidmcp/internal/proc"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -82,11 +83,8 @@ func handleGetClipboard(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallTo
 	if err := ensureBinaries(binClipboardGet); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runClipboardCmd(ctx, binClipboardGet, nil, nil)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runClipboardCmd(ctx, binClipboardGet, nil, nil)
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
@@ -104,7 +102,7 @@ func handleGetClipboard(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallTo
 	if out.BytesLen == 0 {
 		out.Note = emptyClipboardNote
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 type setClipboardResult struct {
@@ -142,20 +140,17 @@ func handleSetClipboard(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if err := ensureBinaries(binClipboardSet); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runClipboardCmd(ctx, binClipboardSet, nil, body)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runClipboardCmd(ctx, binClipboardSet, nil, body)
+	if res.Failed() {
 		merged := struct {
-			*clipboardResult
+			*proc.Result
 			Source string `json:"source"`
 		}{res, source}
 		marshalled, _ := json.Marshal(merged)
 		return mcp.NewToolResultError(string(marshalled)), nil
 	}
 	history.Push(body, source)
-	return jsonResult(setClipboardResult{
+	return core.JSONResult(setClipboardResult{
 		OK:       true,
 		BytesLen: len(body),
 		Source:   source,
@@ -172,16 +167,13 @@ func handleClearClipboard(ctx context.Context, _ mcp.CallToolRequest) (*mcp.Call
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	// termux-clipboard-set with empty stdin clears the clipboard.
-	res, err := runClipboardCmd(ctx, binClipboardSet, nil, []byte{})
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runClipboardCmd(ctx, binClipboardSet, nil, []byte{})
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
 	history.Clear()
-	return jsonResult(clearClipboardResult{OK: true, HistoryCleared: true})
+	return core.JSONResult(clearClipboardResult{OK: true, HistoryCleared: true})
 }
 
 type historyEntryWire struct {
@@ -224,15 +216,7 @@ func handleClipboardHistory(_ context.Context, _ mcp.CallToolRequest) (*mcp.Call
 		}
 		out.Entries = append(out.Entries, w)
 	}
-	return jsonResult(out)
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
+	return core.JSONResult(out)
 }
 
 // stringKeyPresent reports whether args contains a string-typed value at

@@ -48,6 +48,7 @@ var defaultPorts = map[string]int{
 	"sms":           3011,
 	"llmproxy":      3012,
 	"automation":    3013,
+	"calendar":      3014,
 }
 
 // Transports selectable with DROIDMCP_TRANSPORT.
@@ -69,7 +70,7 @@ type Config struct {
 	Port          int                  // HTTP port for the MCP server (unused with stdio)
 	Root          string               // Root directory for filesystem operations
 	Transport     string               // TransportHTTP or TransportStdio
-	DisabledTools []string             // From DROIDMCP_<SERVER>_DISABLED_TOOLS; never registered
+	DisabledTools []string             // From DROIDMCP_<SERVER>_DISABLED_TOOLS; removed before serving
 	RateLimits    map[string]RateLimit // From DROIDMCP_<SERVER>_RATE_LIMITS, by tool name or AllTools
 }
 
@@ -165,9 +166,9 @@ func parseRateLimits(raw string) (map[string]RateLimit, error) {
 // directory name): DROIDMCP_PORT, DROIDMCP_ROOT, DROIDMCP_TRANSPORT,
 // DROIDMCP_<SERVER>_DISABLED_TOOLS and DROIDMCP_<SERVER>_RATE_LIMITS. It
 // applies defaults — including the server's own default port — and validates
-// them. Viper is used locally to
-// source the env values and then discarded: no configuration state is retained
-// beyond the returned Config, and per-process isolation keeps tests independent.
+// them. Viper is used locally to source the env values and then discarded: no
+// configuration state is retained beyond the returned Config, and per-process
+// isolation keeps tests independent.
 func LoadConfig(server string) (*Config, error) {
 	port, ok := defaultPorts[server]
 	if !ok {
@@ -180,7 +181,9 @@ func LoadConfig(server string) (*Config, error) {
 	v.SetDefault("TRANSPORT", TransportHTTP)
 
 	v.SetEnvPrefix(envPrefix)
-	// Replace dots with underscores in env keys to support nested structs if needed.
+	// AutomaticEnv looks a key up as DROIDMCP_<KEY>. The replacer maps a dotted
+	// key such as "tls.cert" to DROIDMCP_TLS_CERT; the keys read here (PORT,
+	// ROOT, TRANSPORT) have no dots, so it only matters for a dotted key.
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 

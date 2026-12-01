@@ -5,13 +5,15 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
-	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kahz12/droidmcp/internal/dnsconf"
+	"github.com/kahz12/droidmcp/internal/proc"
 )
 
 // interfaceInfo describes one local NIC for the network_info tool.
@@ -130,13 +132,11 @@ var interfaceAddrs = net.InterfaceAddrs
 // wifiInfo runs termux-wifi-connectioninfo and returns its JSON. Tests replace
 // it.
 var wifiInfo = func(ctx context.Context) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, wifiInfoTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "termux-wifi-connectioninfo")
-	// Stop waiting for stdout shortly after the timeout: the wrapper's
-	// termux-api child can outlive it and keep the pipe open.
-	cmd.WaitDelay = 2 * time.Second
-	return cmd.Output()
+	res := proc.Run(ctx, proc.Options{Name: "termux-wifi-connectioninfo", Timeout: wifiInfoTimeout, MaxBytes: 64 << 10})
+	if res.Failed() {
+		return nil, fmt.Errorf("termux-wifi-connectioninfo: exit %d, timed out %v: %s", res.ExitCode, res.TimedOut, strings.TrimSpace(res.Stderr))
+	}
+	return res.RawStdout, nil
 }
 
 // wifiInfoTimeout bounds termux-wifi-connectioninfo, which waits forever when
@@ -209,30 +209,7 @@ func interfaceSubnet() string {
 			continue
 		}
 		network := ip4.Mask(ipnet.Mask)
-		return network.String() + "/" + intToStr(ones)
+		return network.String() + "/" + strconv.Itoa(ones)
 	}
 	return ""
-}
-
-// intToStr formats i in decimal.
-func intToStr(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	neg := i < 0
-	if neg {
-		i = -i
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for i > 0 {
-		pos--
-		buf[pos] = byte('0' + i%10)
-		i /= 10
-	}
-	if neg {
-		pos--
-		buf[pos] = '-'
-	}
-	return string(buf[pos:])
 }

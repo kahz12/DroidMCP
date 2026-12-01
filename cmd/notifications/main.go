@@ -1,11 +1,12 @@
 // Command notifications provides an MCP server for Android notifications via
-// Termux:API: post a notification, list the ones this server posted, dismiss a
+// Termux:API: post a notification, list the notifications every app currently
+// shows (this needs Notification Access and exposes their text), dismiss a
 // notification by id, and read the system Do Not Disturb state. send and
 // dismiss have visible side effects but touch no files and run no arbitrary
 // code, so — like mcp-clipboard — the server allows key-less dev mode on
 // localhost while honouring DROIDMCP_NOTIFICATIONS_KEY / DROIDMCP_API_KEY when
-// set. Because posting notifications is user-visible, running with a key is
-// recommended outside local development.
+// set. Because posting is user-visible and listing reads other apps' messages,
+// running with a key is recommended outside local development.
 //
 // Every tool needs the termux-api package and the Termux:API Android app;
 // missing pieces surface as an actionable install hint rather than a bare

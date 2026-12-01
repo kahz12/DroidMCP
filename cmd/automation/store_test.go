@@ -97,7 +97,7 @@ func TestOpenStoreRejectsCorruptFile(t *testing.T) {
 }
 
 // Runs missed while the server was down are skipped, like cron, and interval
-// tasks keep their phase.
+// tasks stay on their prev + k*every grid.
 func TestOpenStoreSkipsMissedRuns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.json")
 	file := storeFile{Version: 1, Tasks: []*task{
@@ -132,14 +132,14 @@ func TestTakeDueAdvancesNextRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	due, err := s.takeDue(t0.Add(time.Hour))
-	if err != nil || len(due) != 1 || due[0].ID != "hourly" {
-		t.Fatalf("due = %+v, %v; want only hourly", due, err)
+	due := s.takeDue(t0.Add(time.Hour))
+	if len(due) != 1 || due[0].ID != "hourly" {
+		t.Fatalf("due = %+v; want only hourly", due)
 	}
 	if got, _ := s.get("hourly"); !got.NextRun.Equal(t0.Add(2 * time.Hour)) {
 		t.Errorf("hourly NextRun = %v, want the following hour", got.NextRun)
 	}
-	if again, _ := s.takeDue(t0.Add(time.Hour)); len(again) != 0 {
+	if again := s.takeDue(t0.Add(time.Hour)); len(again) != 0 {
 		t.Errorf("a task fired twice for the same slot: %+v", again)
 	}
 	if next, ok := s.earliestNext(); !ok || !next.Equal(t0.Add(2*time.Hour)) {
@@ -216,5 +216,118 @@ func TestTailKeepsRuneBoundary(t *testing.T) {
 	}
 	if got, cut := tail("short", 10); got != "short" || cut {
 		t.Fatalf("tail of a short string = %q (cut %v)", got, cut)
+	}
+}
+
+// A finished run rewrites only its own task's history file, not the tasks file
+// or other tasks' histories.
+func TestAppendRunWritesOnlyItsHistory(t *testing.T) {
+	s, path := newStore(t)
+	for _, id := range []string{"a1", "b2"} {
+		if err := s.add(intervalTask(t, id, time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.appendRun("a1", runRecord{Trigger: triggerManual, StartedAt: t0, Stdout: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("a run rewrote the tasks file")
+	}
+	if strings.Contains(string(before), "history") {
+		t.Errorf("the tasks file carries history: %s", before)
+	}
+	if _, err := os.Stat(filepath.Join(historyDirFor(path), "a1.json")); err != nil {
+		t.Errorf("history file of a1: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(historyDirFor(path), "b2.json")); !os.IsNotExist(err) {
+		t.Errorf("b2 has a history file without any run: %v", err)
+	}
+	if err := s.remove("a1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(historyDirFor(path), "a1.json")); !os.IsNotExist(err) {
+		t.Errorf("history file outlived its task: %v", err)
+	}
+}
+
+// A version 1 store kept every history inline; opening it moves them into the
+// history files and drops them from the tasks file.
+func TestOpenStoreMovesInlineHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	old := storeFile{
+		Version: 1,
+		Tasks:   []*task{{ID: "a1", Script: "echo", IntervalSeconds: 3600, NextRun: t0.Add(time.Hour)}},
+		History: map[string][]runRecord{
+			"a1":   {{Trigger: triggerSchedule, StartedAt: t0, Stdout: "kept"}},
+			"gone": {{Trigger: triggerSchedule, StartedAt: t0}},
+		},
+	}
+	data, _ := json.Marshal(old)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openStore(path, time.UTC, t0); err != nil {
+		t.Fatal(err)
+	}
+	var upgraded storeFile
+	data, _ = os.ReadFile(path)
+	if err := json.Unmarshal(data, &upgraded); err != nil {
+		t.Fatal(err)
+	}
+	if upgraded.Version != storeVersion || upgraded.History != nil || len(upgraded.Tasks) != 1 {
+		t.Fatalf("tasks file after the upgrade: %s", data)
+	}
+	reopened, err := openStore(path, time.UTC, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs, _ := reopened.runs("a1", 10); len(runs) != 1 || runs[0].Stdout != "kept" {
+		t.Fatalf("history after the upgrade = %+v", runs)
+	}
+	if _, err := os.Stat(filepath.Join(historyDirFor(path), "gone.json")); !os.IsNotExist(err) {
+		t.Errorf("history of a task that no longer exists was written: %v", err)
+	}
+}
+
+// Task ids name history files, so one that could step outside the history
+// directory is refused.
+func TestStoreRejectsUnsafeTaskIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	data := `{"version":2,"tasks":[{"id":"../escape","script":"echo","interval_seconds":3600}]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openStore(path, time.UTC, t0); err == nil {
+		t.Error("opened a store with a task id of ../escape")
+	}
+	s, _ := newStore(t)
+	if err := s.add(intervalTask(t, "a/b", time.Hour)); err == nil {
+		t.Error("added a task with id a/b")
+	}
+}
+
+// An unreadable history file costs that task its past runs, not the store.
+func TestOpenStoreSurvivesCorruptHistory(t *testing.T) {
+	s, path := newStore(t)
+	if err := s.add(intervalTask(t, "a1", time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(historyDirFor(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(historyDirFor(path), "a1.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openStore(path, time.UTC, t0)
+	if err != nil {
+		t.Fatalf("a corrupt history file stopped the store: %v", err)
+	}
+	if runs, err := reopened.runs("a1", 10); err != nil || len(runs) != 0 {
+		t.Errorf("runs = %+v, %v; want none", runs, err)
 	}
 }

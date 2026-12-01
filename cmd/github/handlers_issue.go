@@ -17,8 +17,8 @@ type issueSummary struct {
 	User      string    `json:"user,omitempty"`
 	Labels    []string  `json:"labels,omitempty"`
 	Comments  int       `json:"comments"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	Body      string    `json:"body,omitempty"`
 }
 
@@ -27,7 +27,7 @@ type commentSummary struct {
 	Body      string    `json:"body"`
 	User      string    `json:"user,omitempty"`
 	HTMLURL   string    `json:"html_url"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 
 func registerIssueTools(s *core.DroidServer) {
@@ -99,7 +99,7 @@ func handleCreateIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(issueSummaryFrom(issue))
+	return core.JSONResult(issueSummaryFrom(issue))
 }
 
 func handleListIssues(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -127,7 +127,7 @@ func handleListIssues(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	for _, i := range issues {
 		items = append(items, issueSummaryFrom(i))
 	}
-	return jsonResult(listResponse[issueSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
+	return core.JSONResult(listResponse[issueSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
 }
 
 func handleCommentIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -152,7 +152,7 @@ func handleCommentIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(commentSummary{
+	return core.JSONResult(commentSummary{
 		ID:        c.GetID(),
 		Body:      c.GetBody(),
 		User:      c.GetUser().GetLogin(),
@@ -185,7 +185,7 @@ func handleCloseIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(issueSummaryFrom(issue))
+	return core.JSONResult(issueSummaryFrom(issue))
 }
 
 func handleLabelIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -223,7 +223,7 @@ func handleLabelIssue(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	for _, l := range applied {
 		names = append(names, l.GetName())
 	}
-	return jsonResult(map[string]any{"labels": names, "count": len(names)})
+	return core.JSONResult(map[string]any{"labels": names, "count": len(names)})
 }
 
 // stringArrayArg pulls a []string out of the JSON arguments. Missing or

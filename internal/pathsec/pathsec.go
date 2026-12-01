@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // maxLinkHops bounds how many dangling symlinks CheckNoSymlinkEscape follows by
@@ -158,4 +159,28 @@ func Resolve(path string) (string, error) {
 		rest = append(rest, filepath.Base(cur))
 		cur = parent
 	}
+}
+
+// OpenRegular opens path for reading and refuses anything but a regular file.
+// The open is non-blocking: opening a FIFO for reading otherwise blocks until
+// a writer appears, so a FIFO under root would hang the call before any check
+// on the open file could run. A regular file reads the same either way.
+func OpenRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		if info.IsDir() {
+			return nil, fmt.Errorf("%s is a directory", path)
+		}
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return f, nil
 }

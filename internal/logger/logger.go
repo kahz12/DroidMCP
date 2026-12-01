@@ -1,7 +1,8 @@
 // Package logger provides a structured logging wrapper around slog.
-// It redirects all logs to stderr to keep stdout clean for potential
-// protocol communication and applies two cross-cutting concerns at
-// configuration time:
+// It sends every log line to stderr, because with DROIDMCP_TRANSPORT=stdio
+// stdout carries the MCP protocol frames and a stray line there would corrupt
+// the stream. It also applies two cross-cutting concerns at configuration
+// time:
 //
 //   - Level and format come from the environment
 //     (DROIDMCP_LOG_LEVEL, DROIDMCP_LOG_FORMAT) so operators can tune
@@ -58,7 +59,8 @@ func newHandler(w io.Writer, format string, level slog.Level) slog.Handler {
 }
 
 // parseLevel maps a string to slog.Level. Unknown / empty values default to
-// info. "warning" and "err" are accepted as aliases for the common typos.
+// info. "warning" and "err" are accepted as aliases of "warn" and "error",
+// since operators write either form.
 func parseLevel(s string) slog.Level {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "debug":

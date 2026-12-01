@@ -1,7 +1,7 @@
 // Package phone holds the policy shared by every server that hands messages to
 // termux-sms-send (mcp-sms, and mcp-termux's termux_sms_send): recipient
-// validation and the default send rate limit, so both enforce the same rules,
-// tested in one place.
+// validation, the message body limits and the default send rate limit, so both
+// enforce the same rules, tested in one place.
 package phone
 
 import (
@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kahz12/droidmcp/internal/config"
 )
@@ -44,4 +45,20 @@ func ParseRecipients(raw string) (string, []string, error) {
 		return "", nil, errors.New("`number` must contain at least one recipient")
 	}
 	return strings.Join(nums, ","), nums, nil
+}
+
+// MaxBodyRunes bounds a message body. 4000 characters is already dozens of SMS
+// segments, each billed separately; nothing a tool call legitimately sends
+// comes close.
+const MaxBodyRunes = 4000
+
+// CheckBody rejects a blank message body and one longer than MaxBodyRunes.
+func CheckBody(body string) error {
+	if strings.TrimSpace(body) == "" {
+		return errors.New("`text` is required and must not be empty")
+	}
+	if n := utf8.RuneCountInString(body); n > MaxBodyRunes {
+		return fmt.Errorf("`text` is too long: %d characters, max %d", n, MaxBodyRunes)
+	}
+	return nil
 }

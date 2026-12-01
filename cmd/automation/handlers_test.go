@@ -53,7 +53,7 @@ func decode[T any](t *testing.T, text string) T {
 }
 
 // withServer installs a scheduler with a fresh store, the given allowlist and
-// time zone, and a clock fixed at t0. It does not start the loop.
+// time zone, and a clock frozen at t0. It does not start the loop.
 func withServer(t *testing.T, allow string, loc *time.Location) *scheduler {
 	t.Helper()
 	st, err := openStore(filepath.Join(t.TempDir(), "tasks.json"), loc, t0)

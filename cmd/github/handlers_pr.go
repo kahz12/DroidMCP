@@ -23,8 +23,8 @@ type prSummary struct {
 	Draft     bool      `json:"draft"`
 	Merged    bool      `json:"merged"`
 	Mergeable *bool     `json:"mergeable,omitempty"`
-	CreatedAt time.Time `json:"created_at,omitempty"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 
 type reviewSummary struct {
@@ -32,7 +32,7 @@ type reviewSummary struct {
 	State       string    `json:"state"`
 	Body        string    `json:"body,omitempty"`
 	HTMLURL     string    `json:"html_url"`
-	SubmittedAt time.Time `json:"submitted_at,omitempty"`
+	SubmittedAt time.Time `json:"submitted_at,omitzero"`
 	User        string    `json:"user,omitempty"`
 }
 
@@ -100,7 +100,7 @@ func handleGetPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(prSummaryFrom(pr))
+	return core.JSONResult(prSummaryFrom(pr))
 }
 
 func handleCreatePR(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -139,7 +139,7 @@ func handleCreatePR(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(prSummaryFrom(pr))
+	return core.JSONResult(prSummaryFrom(pr))
 }
 
 func handleReviewPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -179,7 +179,7 @@ func handleReviewPR(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(reviewSummary{
+	return core.JSONResult(reviewSummary{
 		ID:          r.GetID(),
 		State:       r.GetState(),
 		Body:        r.GetBody(),
@@ -220,7 +220,7 @@ func handleMergePR(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(mergeSummary{
+	return core.JSONResult(mergeSummary{
 		SHA:     res.GetSHA(),
 		Merged:  res.GetMerged(),
 		Message: res.GetMessage(),

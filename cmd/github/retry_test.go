@@ -229,3 +229,35 @@ func TestParseRetryAfterClampsHugeValues(t *testing.T) {
 		}
 	}
 }
+
+// failingRT fails every request at the network level.
+type failingRT struct{ calls atomic.Int32 }
+
+func (f *failingRT) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls.Add(1)
+	return nil, errors.New("connection reset")
+}
+
+// After the last attempt the error is returned at once: a backoff then would
+// only delay a failure nothing is left to retry.
+func TestRetryTransportNoBackoffAfterLastAttempt(t *testing.T) {
+	orig := retryBaseDelay
+	retryBaseDelay = 300 * time.Millisecond
+	t.Cleanup(func() { retryBaseDelay = orig })
+
+	rt := &failingRT{}
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.test/x", nil)
+	start := time.Now()
+	if _, err := newRetryTransport(rt).RoundTrip(req); err == nil {
+		t.Fatal("expected the network error")
+	}
+	elapsed := time.Since(start)
+	if got := rt.calls.Load(); got != retryMaxAttempts {
+		t.Fatalf("attempts = %d, want %d", got, retryMaxAttempts)
+	}
+	// Two backoffs (300ms and 600ms, plus up to 250ms jitter each) are at most
+	// 1.4s; a third, after the last attempt, would add at least 1.2s more.
+	if elapsed > 1900*time.Millisecond {
+		t.Errorf("took %s: slept after the last attempt", elapsed)
+	}
+}

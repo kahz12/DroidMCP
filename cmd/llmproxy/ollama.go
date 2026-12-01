@@ -2,11 +2,11 @@
 //
 // The threat model here is the mirror image of the scraper's. The scraper takes
 // a URL from the caller and must keep it away from the local network; this
-// server always talks to a local inference daemon, so the destination is fixed
-// by the operator (DROIDMCP_OLLAMA_HOST) and is never influenced by tool
-// arguments. What we guard against instead is the host pointing off-device,
-// which would ship every prompt to a third party: that requires an explicit
-// opt-in via DROIDMCP_LLMPROXY_ALLOW_REMOTE.
+// server always talks to a local inference daemon, so the operator chooses the
+// destination (DROIDMCP_OLLAMA_HOST) and tool arguments never influence it.
+// What we guard against instead is the host pointing off-device, which would
+// ship every prompt to a third party: that requires an explicit opt-in via
+// DROIDMCP_LLMPROXY_ALLOW_REMOTE.
 package main
 
 import (

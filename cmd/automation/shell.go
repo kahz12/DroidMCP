@@ -13,8 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
+	"github.com/kahz12/droidmcp/internal/proc"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -297,8 +297,8 @@ func runScript(ctx context.Context, a allowlist, opts scriptOptions) scriptResul
 	cctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	stdout := &cappedBuffer{max: opts.MaxBytes}
-	stderr := &cappedBuffer{max: opts.MaxBytes}
+	stdout := proc.NewCappedBuffer(opts.MaxBytes)
+	stderr := proc.NewCappedBuffer(opts.MaxBytes)
 	env := os.Environ()
 	for k, v := range opts.EnvExtra {
 		env = append(env, k+"="+v)
@@ -323,9 +323,9 @@ func runScript(ctx context.Context, a allowlist, opts scriptOptions) scriptResul
 		_ = runner.Run(cctx, waitForJobs)
 	}
 	res := scriptResult{
-		Stdout:    safeUTF8(stdout.Bytes()),
-		Stderr:    safeUTF8(stderr.Bytes()),
-		Truncated: stdout.truncated || stderr.truncated,
+		Stdout:    proc.SafeUTF8(stdout.Bytes()),
+		Stderr:    proc.SafeUTF8(stderr.Bytes()),
+		Truncated: stdout.Truncated() || stderr.Truncated(),
 	}
 	switch {
 	case cctx.Err() == context.DeadlineExceeded && ctx.Err() == nil:
@@ -357,46 +357,4 @@ func taskDir(cwd string) string {
 		return home
 	}
 	return "/"
-}
-
-// cappedBuffer is an io.Writer that drops bytes past max and records the
-// overflow, so a runaway script cannot exhaust memory. Pipelines write to it
-// from several goroutines, hence the mutex.
-type cappedBuffer struct {
-	mu        sync.Mutex
-	buf       []byte
-	max       int64
-	truncated bool
-}
-
-func (c *cappedBuffer) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	remaining := c.max - int64(len(c.buf))
-	if remaining <= 0 {
-		c.truncated = true
-		return len(p), nil
-	}
-	if int64(len(p)) > remaining {
-		c.buf = append(c.buf, p[:remaining]...)
-		c.truncated = true
-		return len(p), nil
-	}
-	c.buf = append(c.buf, p...)
-	return len(p), nil
-}
-
-func (c *cappedBuffer) Bytes() []byte {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]byte(nil), c.buf...)
-}
-
-// safeUTF8 returns b verbatim when it is valid UTF-8, otherwise with invalid
-// bytes replaced by U+FFFD so the result is safe to embed in JSON.
-func safeUTF8(b []byte) string {
-	if utf8.Valid(b) {
-		return string(b)
-	}
-	return strings.ToValidUTF8(string(b), "�")
 }

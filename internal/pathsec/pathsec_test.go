@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestWithin(t *testing.T) {
@@ -126,5 +128,49 @@ func TestResolve(t *testing.T) {
 	}
 	if want := filepath.Join(real, "not", "yet"); got != want {
 		t.Fatalf("Resolve = %q, want %q", got, want)
+	}
+}
+
+func TestOpenRegular(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("hola"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := OpenRegular(file)
+	if err != nil {
+		t.Fatalf("regular file refused: %v", err)
+	}
+	data := make([]byte, 8)
+	n, _ := f.Read(data)
+	_ = f.Close()
+	if string(data[:n]) != "hola" {
+		t.Errorf("read %q", data[:n])
+	}
+
+	if _, err := OpenRegular(dir); err == nil || !strings.Contains(err.Error(), "is a directory") {
+		t.Errorf("directory: got %v", err)
+	}
+	if _, err := OpenRegular(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+		t.Errorf("missing file: got %v", err)
+	}
+
+	// A FIFO with no writer would block a plain open forever.
+	fifo := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := OpenRegular(fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("FIFO: got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("opening a FIFO blocked")
 	}
 }

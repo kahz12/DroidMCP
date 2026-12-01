@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
@@ -107,11 +104,7 @@ func (s *scheduler) poke() {
 // fireDue starts every task that is due. A task still running from its
 // previous fire time is skipped rather than run twice at once.
 func (s *scheduler) fireDue(ctx context.Context) {
-	due, err := s.store.takeDue(s.now())
-	if err != nil {
-		logger.Warn("could not persist task schedule", "error", err.Error())
-	}
-	for _, t := range due {
+	for _, t := range s.store.takeDue(s.now()) {
 		if _, err := s.start(ctx, t, triggerSchedule); err != nil {
 			logger.Warn("skipping scheduled run", "task", t.ID, "reason", err.Error())
 		}
@@ -209,37 +202,4 @@ func (s *scheduler) execute(ctx context.Context, t task, trigger string) runReco
 		Stderr:     res.Stderr,
 		Truncated:  res.Truncated,
 	}
-}
-
-// androidTimeZone is overridable in tests. It reads the zone Android is set
-// to, or "" when getprop is unavailable (any non-Android host).
-var androidTimeZone = func() string {
-	out, err := exec.Command("getprop", "persist.sys.timezone").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// taskLocation picks the time zone cron expressions are evaluated in:
-// DROIDMCP_AUTOMATION_TZ, then TZ, then Android's own setting. A Go binary
-// does not see Android's zone by itself (there is no /etc/localtime, and Go's
-// time.Local for android is always UTC, whatever TZ says), so without the
-// last two steps "0 8 * * *" would fire at 08:00 UTC.
-func taskLocation() (*time.Location, error) {
-	if name := strings.TrimSpace(os.Getenv(tzEnv)); name != "" {
-		return time.LoadLocation(name)
-	}
-	if tz := os.Getenv("TZ"); tz != "" {
-		if loc, err := time.LoadLocation(strings.TrimPrefix(tz, ":")); err == nil {
-			return loc, nil
-		}
-		return time.Local, nil
-	}
-	if name := androidTimeZone(); name != "" {
-		if loc, err := time.LoadLocation(name); err == nil {
-			return loc, nil
-		}
-	}
-	return time.Local, nil
 }

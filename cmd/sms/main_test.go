@@ -127,10 +127,7 @@ func TestReqTimeout(t *testing.T) {
 
 func TestRunCmdStdin(t *testing.T) {
 	requireSh(t)
-	res, err := runCmd(context.Background(), "/bin/sh", []string{"-c", "cat"}, "hello from stdin", defaultExecTimeout)
-	if err != nil {
-		t.Fatalf("unexpected Go error: %v", err)
-	}
+	res := runCmd(context.Background(), "/bin/sh", []string{"-c", "cat"}, "hello from stdin", defaultExecTimeout)
 	if res.Stdout != "hello from stdin" {
 		t.Errorf("stdin should be piped to the child: got %q", res.Stdout)
 	}
@@ -139,28 +136,12 @@ func TestRunCmdStdin(t *testing.T) {
 func TestRunCmdTimeout(t *testing.T) {
 	requireSh(t)
 	start := time.Now()
-	res, err := runCmd(context.Background(), "/bin/sh", []string{"-c", "sleep 30"}, "", 1*time.Second)
-	if err != nil {
-		t.Fatalf("unexpected Go error: %v", err)
-	}
+	res := runCmd(context.Background(), "/bin/sh", []string{"-c", "sleep 30"}, "", 1*time.Second)
 	if !res.TimedOut {
 		t.Errorf("expected TimedOut, got %+v", res)
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("timeout not enforced: %s", elapsed)
-	}
-}
-
-func TestSafeUTF8AndCappedBuffer(t *testing.T) {
-	if s := safeUTF8([]byte{0xff, 'a'}); !strings.Contains(s, "a") || !strings.Contains(s, "�") {
-		t.Errorf("invalid bytes should be replaced: %q", s)
-	}
-	cb := &cappedBuffer{max: 4}
-	if _, err := cb.Write([]byte("123456")); err != nil {
-		t.Fatal(err)
-	}
-	if string(cb.Bytes()) != "1234" || !cb.truncated {
-		t.Errorf("cap not enforced: %q truncated=%v", cb.Bytes(), cb.truncated)
 	}
 }
 

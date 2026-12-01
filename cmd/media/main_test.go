@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -563,10 +564,7 @@ func TestRunToolTimeout(t *testing.T) {
 		t.Skip("sleep not available")
 	}
 	start := time.Now()
-	res, err := runTool(context.Background(), "sleep", []string{"30"}, 1*time.Second)
-	if err != nil {
-		t.Fatalf("runTool returned Go error: %v", err)
-	}
+	res := runTool(context.Background(), "sleep", []string{"30"}, 1*time.Second)
 	if !res.TimedOut {
 		t.Errorf("expected TimedOut=true, got %+v", res)
 	}
@@ -777,5 +775,40 @@ func TestMainRefusesFilesystemRoot(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "is the filesystem root") {
 		t.Fatalf("main exited for another reason:\n%s", out)
+	}
+}
+
+// A FIFO under root would block exiftool and ffmpeg until their timeout, so
+// get_metadata and the transform tools refuse it up front.
+func TestNonRegularFilesRefused(t *testing.T) {
+	root := withRoot(t)
+	if err := syscall.Mkfifo(filepath.Join(root, "pipe.jpg"), 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan *mcp.CallToolResult, 1)
+	go func() { done <- mustCall(t, handleGetMetadata, map[string]any{"path": "pipe.jpg"}) }()
+	select {
+	case res := <-done:
+		if text, isErr := resultText(t, res); !isErr || !strings.Contains(text, "not a regular file") {
+			t.Errorf("get_metadata: got %q (error %v)", text, isErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("get_metadata blocked on a FIFO")
+	}
+	if _, _, errRes := preflight("pipe.jpg", "out.png"); errRes == nil {
+		t.Error("preflight accepted a FIFO as source")
+	} else if text, _ := resultText(t, errRes); !strings.Contains(text, "not a regular file") {
+		t.Errorf("preflight: got %q", text)
+	}
+	if dims := func() bool { _, _, ok := imageDimensions(filepath.Join(root, "pipe.jpg")); return ok }(); dims {
+		t.Error("imageDimensions read a FIFO")
+	}
+}
+
+func TestListMediaRecursiveMissingDir(t *testing.T) {
+	withRoot(t)
+	text, isErr := resultText(t, mustCall(t, handleListMedia, map[string]any{"path": "no-such-dir", "recursive": true}))
+	if !isErr || !strings.Contains(text, "no such file") {
+		t.Fatalf("got %q (error %v), want an error naming the missing directory", text, isErr)
 	}
 }

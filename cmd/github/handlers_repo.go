@@ -22,7 +22,7 @@ type repoSummary struct {
 	Forks         int       `json:"forks"`
 	OpenIssues    int       `json:"open_issues"`
 	Language      string    `json:"language,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at,omitzero"`
 }
 
 type branchSummary struct {
@@ -43,14 +43,14 @@ type releaseSummary struct {
 	HTMLURL     string     `json:"html_url"`
 	Draft       bool       `json:"draft"`
 	Prerelease  bool       `json:"prerelease"`
-	PublishedAt *time.Time `json:"published_at,omitempty"`
+	PublishedAt *time.Time `json:"published_at,omitzero"`
 }
 
 type commitSummary struct {
 	SHA       string    `json:"sha"`
 	Message   string    `json:"message"`
 	Author    string    `json:"author,omitempty"`
-	AuthorAt  time.Time `json:"author_at,omitempty"`
+	AuthorAt  time.Time `json:"author_at,omitzero"`
 	Committer string    `json:"committer,omitempty"`
 	HTMLURL   string    `json:"html_url"`
 }
@@ -138,7 +138,7 @@ func handleListRepos(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	for _, r := range repos {
 		items = append(items, repoSummaryFrom(r))
 	}
-	return jsonResult(listResponse[repoSummary]{
+	return core.JSONResult(listResponse[repoSummary]{
 		Items:     items,
 		Count:     len(items),
 		RateLimit: rateOf(resp),
@@ -159,7 +159,7 @@ func handleGetRepo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(repoSummaryFrom(r))
+	return core.JSONResult(repoSummaryFrom(r))
 }
 
 func handleListBranches(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -194,7 +194,7 @@ func handleListBranches(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 			Protected: b.GetProtected(),
 		})
 	}
-	return jsonResult(listResponse[branchSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
+	return core.JSONResult(listResponse[branchSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
 }
 
 func handleListTags(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -220,7 +220,7 @@ func handleListTags(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 			SHA:  t.GetCommit().GetSHA(),
 		})
 	}
-	return jsonResult(listResponse[tagSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
+	return core.JSONResult(listResponse[tagSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
 }
 
 func handleListReleases(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -256,7 +256,7 @@ func handleListReleases(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 			PublishedAt: pub,
 		})
 	}
-	return jsonResult(listResponse[releaseSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
+	return core.JSONResult(listResponse[releaseSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
 }
 
 func handleListCommits(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -285,7 +285,7 @@ func handleListCommits(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	for _, c := range commits {
 		items = append(items, commitSummaryFrom(c))
 	}
-	return jsonResult(listResponse[commitSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
+	return core.JSONResult(listResponse[commitSummary]{Items: items, Count: len(items), RateLimit: rateOf(resp)})
 }
 
 func handleGetCommit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -306,7 +306,7 @@ func handleGetCommit(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	if err != nil {
 		return githubError(err)
 	}
-	return jsonResult(commitSummaryFrom(c))
+	return core.JSONResult(commitSummaryFrom(c))
 }
 
 func handleForkRepo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -345,7 +345,7 @@ func handleForkRepo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 		repoSummary: repoSummaryFrom(r),
 		Pending:     pending,
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 func repoSummaryFrom(r *github.Repository) repoSummary {

@@ -49,15 +49,14 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(req)
 	}
 
-	var lastResp *http.Response
-	var lastErr error
-	for attempt := 0; attempt < retryMaxAttempts; attempt++ {
+	for attempt := 0; ; attempt++ {
+		last := attempt == retryMaxAttempts-1
 		resp, err := t.base.RoundTrip(req)
-		lastResp, lastErr = resp, err
 
-		// Network-level error: keep retrying until attempts exhausted.
+		// Network-level error: retry after a backoff, but not after the last
+		// attempt, where waiting would only delay the failure.
 		if err != nil {
-			if !sleepWithCtx(req.Context(), backoffFor(attempt, 0)) {
+			if last || !sleepWithCtx(req.Context(), backoffFor(attempt, 0)) {
 				return nil, err
 			}
 			continue
@@ -69,7 +68,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// This was the last attempt: return the response with its body intact
 		// so the caller (go-github's CheckResponse) can still read the error
 		// payload. Draining/closing it here would strip GitHub's error detail.
-		if attempt == retryMaxAttempts-1 {
+		if last {
 			return resp, nil
 		}
 		// Drain and close the body so the connection can be reused on retry.
@@ -81,7 +80,6 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("retry aborted: %w", req.Context().Err())
 		}
 	}
-	return lastResp, lastErr
 }
 
 func isRetriable(req *http.Request) bool {

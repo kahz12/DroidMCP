@@ -1,7 +1,9 @@
 // Command termux provides an MCP server for native Android/Termux interaction.
-// Every tool routes through runCommand (exec.go) which enforces the
-// run_command allowlist (DROIDMCP_TERMUX_ALLOWLIST, mandatory), per-call
-// timeouts, byte caps on stdout/stderr, and SIGTERM-on-cancel.
+// Every tool that starts a program goes through runCommand (exec.go), which
+// enforces the run_command allowlist (DROIDMCP_TERMUX_ALLOWLIST, mandatory),
+// per-call timeouts, byte caps on stdout/stderr, and SIGTERM-on-cancel.
+// read_env and get_storage start nothing: they read the server's own
+// environment and statfs(2).
 package main
 
 import (
@@ -117,7 +119,7 @@ func registerTools(s *core.DroidServer) {
 	addTool(mcp.NewTool("termux_location",
 		mcp.WithDescription("Get device location"),
 		mcp.WithString("provider", mcp.Description("Location provider: gps, network, passive (default: gps)")),
-		mcp.WithString("request", mcp.Description("Request type: once, last, updates (default: once)")),
+		mcp.WithString("request", mcp.Description("Request type: once or last (default: once)")),
 		mcp.WithNumber("timeout_seconds", mcp.Description("Per-call timeout")),
 	), handleLocation)
 
@@ -136,7 +138,7 @@ func registerTools(s *core.DroidServer) {
 	addTool(mcp.NewTool("termux_sms_send",
 		mcp.WithDescription("Send a real SMS. Requires SMS permission for Termux:API."),
 		mcp.WithString("number", mcp.Required(), mcp.Description("Recipient phone number(s): digits with an optional leading +, comma-separated")),
-		mcp.WithString("text", mcp.Required(), mcp.Description("Message body")),
+		mcp.WithString("text", mcp.Required(), mcp.Description("Message body, at most 4000 characters")),
 	), handleSMSSend)
 
 	addTool(mcp.NewTool("termux_tts_speak",
@@ -157,7 +159,7 @@ func handleRunCommand(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 		Command:  command,
 		Args:     req.GetStringSlice("args", nil),
 		Cwd:      req.GetString("cwd", ""),
-		EnvExtra: stringMapArg(req, "env_extra"),
+		EnvExtra: core.StringMapArg(req, "env_extra"),
 		Timeout:  timeoutFromReq(req),
 	}
 	return runAndRender(ctx, opts)
@@ -208,7 +210,7 @@ func handleReadEnv(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 			res.Value = logger.RedactedMarker
 			res.Redacted = []string{name}
 		}
-		return jsonResult(res)
+		return core.JSONResult(res)
 	}
 	res := envResult{Vars: make(map[string]string, len(os.Environ()))}
 	for _, e := range os.Environ() {
@@ -223,7 +225,7 @@ func handleReadEnv(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 		res.Vars[k] = v
 	}
 	sort.Strings(res.Redacted)
-	return jsonResult(res)
+	return core.JSONResult(res)
 }
 
 func handleBatteryStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -235,12 +237,9 @@ func handleBatteryStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 }
 
 func handleLocation(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	args := []string{}
-	if p := req.GetString("provider", ""); p != "" {
-		args = append(args, "-p", p)
-	}
-	if r := req.GetString("request", ""); r != "" {
-		args = append(args, "-r", r)
+	args, err := termuxapi.LocationArgs(req.GetString("provider", "gps"), req.GetString("request", "once"))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return runAPIAndRender(ctx, execOptions{
 		Command: "termux-location",
@@ -293,8 +292,8 @@ func handleSMSSend(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if strings.TrimSpace(text) == "" {
-		return mcp.NewToolResultError("`text` must not be empty"), nil
+	if err := phone.CheckBody(text); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 	// Same contract as mcp-sms: the recipients are validated phone numbers in
 	// one argv element, and the body goes on stdin, so it never reaches the
@@ -330,9 +329,10 @@ func handleTTSSpeak(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	})
 }
 
-// runAndRender is the common tail used by every handler: invoke runCommand
-// and turn its result into a JSON tool response, marking failures (and
-// non-zero exit codes) as error results so the MCP client can short-circuit.
+// runAndRender is the common tail of run_command, install_pkg and list_pkgs:
+// invoke runCommand and turn its result into a JSON tool response, marking
+// failures (and non-zero exit codes) as error results so the MCP client can
+// short-circuit.
 func runAndRender(ctx context.Context, opts execOptions) (*mcp.CallToolResult, error) {
 	res, err := runCommand(ctx, opts)
 	if err != nil {
@@ -342,13 +342,13 @@ func runAndRender(ctx context.Context, opts execOptions) (*mcp.CallToolResult, e
 	if mErr != nil {
 		return mcp.NewToolResultError(mErr.Error()), nil
 	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	if res.Failed() {
 		return mcp.NewToolResultError(string(body)), nil
 	}
 	return mcp.NewToolResultText(string(body)), nil
 }
 
-// runAPIAndRender is runAndRender for the fixed termux-* wrappers. Termux:API
+// runAPIAndRender is runAndRender for the dedicated termux-* wrappers. Termux:API
 // reports a refusal (a missing permission, a failed endpoint) as an error
 // document on stdout with exit 0, so a run that printed one is an error too —
 // otherwise termux_sms_send would look like it sent a message that never left.
@@ -358,7 +358,7 @@ func runAPIAndRender(ctx context.Context, opts execOptions) (*mcp.CallToolResult
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	if res.ExitCode == 0 && !res.TimedOut && !res.Cancelled {
+	if !res.Failed() {
 		if msg, failed := termuxapi.Failure(opts.Command, res.Stdout); failed {
 			return mcp.NewToolResultError(msg), nil
 		}
@@ -367,16 +367,8 @@ func runAPIAndRender(ctx context.Context, opts execOptions) (*mcp.CallToolResult
 	if mErr != nil {
 		return mcp.NewToolResultError(mErr.Error()), nil
 	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	if res.Failed() {
 		return mcp.NewToolResultError(string(body)), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return mcp.NewToolResultText(string(body)), nil
 }
@@ -385,30 +377,6 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 // allowed range. 0 means "let runCommand pick the default".
 func timeoutFromReq(req mcp.CallToolRequest) time.Duration {
 	return core.TimeoutArg(req, 0, maxExecTimeout)
-}
-
-// stringMapArg pulls a string->string map out of a JSON-decoded object arg,
-// dropping non-string values. Mirrors the helper in cmd/scraper.
-func stringMapArg(req mcp.CallToolRequest, name string) map[string]string {
-	args := req.GetArguments()
-	v, ok := args[name]
-	if !ok || v == nil {
-		return nil
-	}
-	raw, ok := v.(map[string]any)
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(raw))
-	for k, val := range raw {
-		if s, ok := val.(string); ok {
-			out[k] = s
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // formatFloat renders f in its shortest decimal form, without an exponent.

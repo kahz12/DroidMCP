@@ -4,9 +4,12 @@ go 1.26.11
 
 require (
 	github.com/PuerkitoBio/goquery v1.13.0
+	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723
+	github.com/emersion/go-webdav v0.8.0
 	github.com/google/go-github/v60 v60.0.0
 	github.com/mark3labs/mcp-go v1.3.0
 	github.com/spf13/viper v1.21.0
+	github.com/teambition/rrule-go v1.8.2
 	golang.org/x/oauth2 v0.37.0
 	modernc.org/sqlite v1.60.1
 	mvdan.cc/sh/v3 v3.14.1

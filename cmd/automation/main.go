@@ -19,7 +19,8 @@
 //   - Runs have a timeout and capped output. On timeout, task deletion or
 //     shutdown their process group gets SIGTERM, then the command SIGKILL.
 //
-// Tasks and their last runs are kept in a JSON file (DROIDMCP_AUTOMATION_DB).
+// Tasks are kept in a JSON file (DROIDMCP_AUTOMATION_DB), and each task's last
+// runs in a file of its own beside it.
 // Cron expressions use DROIDMCP_AUTOMATION_TZ, TZ, or Android's own time zone.
 package main
 
@@ -36,6 +37,7 @@ import (
 	"github.com/kahz12/droidmcp/internal/buildinfo"
 	"github.com/kahz12/droidmcp/internal/config"
 	"github.com/kahz12/droidmcp/internal/core"
+	"github.com/kahz12/droidmcp/internal/localtz"
 	"github.com/kahz12/droidmcp/internal/logger"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -80,7 +82,9 @@ func main() {
 		logger.Log.Error("mcp-automation requires " + allowlistEnv + " (comma-separated commands tasks may run). Refusing to start: scheduled tasks run unattended, so there is no allow-all default.")
 		os.Exit(1)
 	}
-	loc, err := taskLocation()
+	// Cron expressions are evaluated in this zone (see localtz: without it
+	// "0 8 * * *" would fire at 08:00 UTC on Android).
+	loc, err := localtz.Location(tzEnv)
 	if err != nil {
 		logger.Log.Error("mcp-automation: invalid " + tzEnv + ": " + err.Error())
 		os.Exit(1)

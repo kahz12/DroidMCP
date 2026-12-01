@@ -52,13 +52,6 @@ func mustCall(t *testing.T, h func(context.Context, mcp.CallToolRequest) (*mcp.C
 	return res
 }
 
-func must(res *mcp.CallToolResult, err error) *mcp.CallToolResult {
-	if err != nil {
-		panic(err)
-	}
-	return res
-}
-
 // fakeBin writes an executable shell script named `name` into dir.
 func fakeBin(t *testing.T, dir, name, script string) {
 	t.Helper()
@@ -131,17 +124,6 @@ func TestParseSettingsInt(t *testing.T) {
 		if _, err := parseSettingsInt(bad); err == nil {
 			t.Errorf("%q should fail", bad)
 		}
-	}
-}
-
-func TestJSONPassthrough(t *testing.T) {
-	got, isErr := resultText(t, must(jsonPassthrough(`[{"id":1}]`+"\n")))
-	if isErr || got != `[{"id":1}]` {
-		t.Errorf("valid JSON should pass through trimmed, got %q err=%v", got, isErr)
-	}
-	got, isErr = resultText(t, must(jsonPassthrough("not json")))
-	if isErr || got != `{"raw":"not json"}` {
-		t.Errorf("non-JSON should be wrapped, got %q", got)
 	}
 }
 
@@ -319,28 +301,12 @@ func TestGetDNDStatusUnavailable(t *testing.T) {
 func TestRunCmdTimeout(t *testing.T) {
 	requireSh(t)
 	start := time.Now()
-	res, err := runCmd(context.Background(), "/bin/sh", []string{"-c", "sleep 30"}, 1*time.Second)
-	if err != nil {
-		t.Fatalf("unexpected Go error: %v", err)
-	}
+	res := runCmd(context.Background(), "/bin/sh", []string{"-c", "sleep 30"}, 1*time.Second)
 	if !res.TimedOut {
 		t.Errorf("expected TimedOut, got %+v", res)
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Errorf("timeout not enforced: %s", elapsed)
-	}
-}
-
-func TestSafeUTF8AndCappedBuffer(t *testing.T) {
-	if s := safeUTF8([]byte{0xff, 'a'}); !strings.Contains(s, "a") || !strings.Contains(s, "�") {
-		t.Errorf("invalid bytes should be replaced: %q", s)
-	}
-	cb := &cappedBuffer{max: 4}
-	if _, err := cb.Write([]byte("123456")); err != nil {
-		t.Fatal(err)
-	}
-	if string(cb.Bytes()) != "1234" || !cb.truncated {
-		t.Errorf("cap not enforced: %q truncated=%v", cb.Bytes(), cb.truncated)
 	}
 }
 
@@ -353,7 +319,7 @@ func TestListNotificationsTimeoutExplainsNotificationAccess(t *testing.T) {
 	if !isErr {
 		t.Fatalf("a timeout must be an error: %s", got)
 	}
-	for _, want := range []string{"did not answer within 1s", "Notification access", "Termux:API"} {
+	for _, want := range []string{"did not answer within 1s", "Notification access", "Termux:API", "Allow restricted settings"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("error %q does not mention %q", got, want)
 		}

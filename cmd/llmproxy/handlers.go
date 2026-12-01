@@ -66,7 +66,7 @@ func handleListModels(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 			"modified_at":    m.ModifiedAt,
 		})
 	}
-	return jsonResult(map[string]any{"count": len(models), "models": models})
+	return core.JSONResult(map[string]any{"count": len(models), "models": models})
 }
 
 func handleGenerate(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -142,7 +142,7 @@ func handleGenerate(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 		tps := float64(resp.EvalCount) / (float64(resp.EvalDuration) / float64(time.Second))
 		out["tokens_per_second"] = math.Round(tps*100) / 100
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 func handleEmbed(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -177,7 +177,7 @@ func handleEmbed(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	if req.GetBool("include_vector", true) {
 		out["embedding"] = resp.Embedding
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 func handleModelInfo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -232,7 +232,7 @@ func handleModelInfo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 		out["parameters"] = resp.Parameters
 		out["license"] = resp.License
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 // contextLength digs the context window out of the model_info block. The key is
@@ -259,12 +259,4 @@ func contextLength(info map[string]any) int64 {
 		}
 	}
 	return 0
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
 }

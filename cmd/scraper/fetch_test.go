@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,11 +29,6 @@ func TestFetchCacheRespectsLimitsAndWaitSelector(t *testing.T) {
 	if err != nil || again.Body[0] != '<' {
 		t.Fatalf("cache mutated: %v %v", again, err)
 	}
-	opts.MaxBodyBytes = 1
-	if _, err := fetch(context.Background(), opts); err == nil {
-		t.Fatal("cache bypassed body cap")
-	}
-	opts.MaxBodyBytes = 0
 	opts.WaitSelector = "#ready"
 	ready, err := fetch(context.Background(), opts)
 	if err != nil {
@@ -82,8 +78,8 @@ func TestCacheBudgetCountsHeaders(t *testing.T) {
 	c.maxBytes = 100
 	big := cachedResponse{Body: []byte("x"), Header: map[string][]string{"X-Pad": {strings.Repeat("a", 200)}}}
 	c.Set("big", &big)
-	if c.Len() != 0 || c.bytes != 0 {
-		t.Fatalf("entry over budget was kept: entries=%d bytes=%d", c.Len(), c.bytes)
+	if c.ll.Len() != 0 || c.bytes != 0 {
+		t.Fatalf("entry over budget was kept: entries=%d bytes=%d", c.ll.Len(), c.bytes)
 	}
 	small := cachedResponse{Body: []byte("x"), Header: map[string][]string{"K": {"vv"}}}
 	c.Set("small", &small)
@@ -149,5 +145,69 @@ func TestFetchFallsBackToCachedPageWhenSelectorRetriesFail(t *testing.T) {
 	}
 	if !got.FromCache || !strings.Contains(string(got.Body), "loading") {
 		t.Fatalf("unexpected fallback response: %+v", got)
+	}
+}
+
+// Concurrent fetches of one page share a single request, and every caller
+// gets its own copy of the response.
+func TestConcurrentFetchesShareOneRequest(t *testing.T) {
+	var calls atomic.Int32
+	srv := localTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		time.Sleep(300 * time.Millisecond)
+		w.Write([]byte("<p>shared</p>"))
+	}))
+	const n = 5
+	results := make([]*cachedResponse, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], errs[i] = fetch(context.Background(), fetchOptions{URL: srv.URL})
+		}(i)
+	}
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("server saw %d requests, want 1", got)
+	}
+	for i := 0; i < n; i++ {
+		if errs[i] != nil || string(results[i].Body) != "<p>shared</p>" {
+			t.Fatalf("caller %d: %v %+v", i, errs[i], results[i])
+		}
+	}
+	results[0].Body[0] = 'X'
+	if results[1].Body[0] != '<' {
+		t.Fatal("callers share one response body")
+	}
+}
+
+func TestFetchBodyCap(t *testing.T) {
+	srv := localTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("hello world"))
+	}))
+	orig := maxBodyBytes
+	maxBodyBytes = 4
+	t.Cleanup(func() { maxBodyBytes = orig })
+	if _, err := fetch(context.Background(), fetchOptions{URL: srv.URL}); err == nil || !strings.Contains(err.Error(), "max body size") {
+		t.Fatalf("got %v, want the body cap error", err)
+	}
+}
+
+// A proxy would make the dial-time address check look at the proxy instead of
+// the target, so the transport never uses one.
+func TestSafeTransportIgnoresProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	if newSafeTransport().Proxy != nil {
+		t.Fatal("the scraper transport uses a proxy")
+	}
+	srv := localTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("direct"))
+	}))
+	res, err := fetch(context.Background(), fetchOptions{URL: srv.URL, NoCache: true})
+	if err != nil || string(res.Body) != "direct" {
+		t.Fatalf("got %v, %v", res, err)
 	}
 }

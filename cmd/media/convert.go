@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kahz12/droidmcp/internal/core"
+	"github.com/kahz12/droidmcp/internal/proc"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -57,6 +58,10 @@ func preflight(srcRel, dstRel string) (src, dst string, errResult *mcp.CallToolR
 	}
 	if info.IsDir() {
 		return "", "", mcp.NewToolResultError("source is a directory")
+	}
+	// ffmpeg would block reading a FIFO until its timeout.
+	if !info.Mode().IsRegular() {
+		return "", "", mcp.NewToolResultError("source is not a regular file")
 	}
 	// The destination must not be the source under another name (the same path,
 	// a hard link, or a symlink under root pointing back at it): ffmpeg opens
@@ -108,10 +113,7 @@ func handleConvertImage(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	}
 	args = append(args, dst)
 
-	res, err := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
 	return renderMediaResult(res, "convert_image", source, destination, dst, dstExisted)
 }
 
@@ -156,10 +158,7 @@ func handleThumbnail(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	}
 	args = append(args, dst)
 
-	res, err := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
 	return renderMediaResult(res, "thumbnail", source, destination, dst, dstExisted)
 }
 
@@ -202,10 +201,7 @@ func handleExtractAudio(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	}
 	args = append(args, dst)
 
-	res, err := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
 	return renderMediaResult(res, "extract_audio", source, destination, dst, dstExisted)
 }
 
@@ -278,8 +274,8 @@ func toolTimeout(req mcp.CallToolRequest) time.Duration {
 // stderr (ffmpeg puts the useful diagnostics at the end). On failure, a partial
 // output file created by the failed run is removed — but never a file that
 // already existed before the call (see removePartialOutput).
-func renderMediaResult(res *toolResult, tool, srcRel, dstRel, absDst string, dstExisted bool) (*mcp.CallToolResult, error) {
-	ok := res.ExitCode == 0 && !res.TimedOut && !res.Cancelled
+func renderMediaResult(res *proc.Result, tool, srcRel, dstRel, absDst string, dstExisted bool) (*mcp.CallToolResult, error) {
+	ok := !res.Failed()
 	out := map[string]any{
 		"ok":          ok,
 		"tool":        tool,

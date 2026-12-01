@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -43,7 +44,7 @@ func handleGetStorage(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 		if entry.Error != "" {
 			return mcp.NewToolResultError(entry.Error), nil
 		}
-		return jsonResult(storageResult{Mounts: []storageEntry{entry}})
+		return core.JSONResult(storageResult{Mounts: []storageEntry{entry}})
 	}
 
 	var mounts []storageEntry
@@ -61,5 +62,5 @@ func handleGetStorage(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	if len(mounts) == 0 {
 		return mcp.NewToolResultError("no storage paths available; pass an explicit path"), nil
 	}
-	return jsonResult(storageResult{Mounts: mounts})
+	return core.JSONResult(storageResult{Mounts: mounts})
 }

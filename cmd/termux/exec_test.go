@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -235,20 +236,60 @@ func TestRunCommandAllowlistBlocks(t *testing.T) {
 	}
 }
 
-func TestRunCommandAllowlistAcceptsBasename(t *testing.T) {
-	requireSh(t)
+// A path is allowed when its name is listed and it is the binary that name
+// resolves to in the server's PATH, so callers can pass either "sh" or its
+// full path.
+func TestRunCommandAllowlistAcceptsResolvedPath(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not in PATH")
+	}
 	t.Setenv(allowlistEnv, "sh")
-
-	// Full path to /bin/sh: basename "sh" should match the allowlist entry.
 	res, err := runCommand(context.Background(), execOptions{
-		Command: "/bin/sh",
+		Command: sh,
 		Args:    []string{"-c", "echo ok"},
 	})
 	if err != nil {
-		t.Fatalf("expected /bin/sh to be allowed via basename, got %v", err)
+		t.Fatalf("expected %s to be allowed through the sh entry, got %v", sh, err)
 	}
 	if strings.TrimSpace(res.Stdout) != "ok" {
 		t.Errorf("stdout: %q", res.Stdout)
+	}
+}
+
+// Another file that happens to share an allowlisted name is a different
+// program, and so is a relative path.
+func TestAllowlistRefusesOtherFilesWithAListedName(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not in PATH")
+	}
+	t.Setenv(allowlistEnv, "ls,sh")
+	impostor := filepath.Join(t.TempDir(), "ls")
+	data, err := os.ReadFile(sh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(impostor, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{impostor, "./ls", "bin/sh"} {
+		if err := allowlistCheck(cmd); err == nil {
+			t.Errorf("%q was allowed", cmd)
+		}
+	}
+}
+
+func TestAllowlistAbsoluteEntryMatchesExactly(t *testing.T) {
+	t.Setenv(allowlistEnv, "/opt/tools//bin/tool")
+	if err := allowlistCheck("/opt/tools/bin/tool"); err != nil {
+		t.Errorf("listed path refused: %v", err)
+	}
+	if err := allowlistCheck("/opt/other/bin/tool"); err == nil {
+		t.Error("a different path with the listed name was allowed")
+	}
+	if err := allowlistCheck("tool"); err == nil {
+		t.Error("a bare name was allowed by an absolute entry")
 	}
 }
 
@@ -281,6 +322,8 @@ func TestCheckAllowlistConfig(t *testing.T) {
 		{"*", true, ""},
 		{" * ", true, ""},
 		{"*,ls", false, "only entry"},
+		{"/usr/bin/ls,git", false, ""},
+		{"ls,bin/tool", false, "absolute path"},
 	}
 	for _, c := range cases {
 		unrestricted, err := checkAllowlistConfig(c.raw)
@@ -339,34 +382,6 @@ func TestRunCommandUnknownBinary(t *testing.T) {
 	}
 	if res.Stderr == "" {
 		t.Errorf("expected error text in stderr, got empty")
-	}
-}
-
-func TestCappedBufferTruncates(t *testing.T) {
-	c := &cappedBuffer{max: 4}
-	n, _ := c.Write([]byte("abcdef"))
-	if n != 6 {
-		t.Errorf("Write should report all bytes accepted, got %d", n)
-	}
-	if !c.truncated {
-		t.Error("expected truncated=true")
-	}
-	if string(c.Bytes()) != "abcd" {
-		t.Errorf("expected 'abcd', got %q", c.Bytes())
-	}
-}
-
-func TestSafeUTF8(t *testing.T) {
-	if got := safeUTF8([]byte("hola")); got != "hola" {
-		t.Errorf("plain ascii: %q", got)
-	}
-	// 0xff is invalid UTF-8 in any context.
-	got := safeUTF8([]byte{0xff, 0xfe, 'a'})
-	if !strings.HasSuffix(got, "a") {
-		t.Errorf("expected trailing 'a' to survive, got %q", got)
-	}
-	if strings.ContainsRune(got, rune(0xff)) {
-		t.Errorf("raw 0xff should have been replaced, got %q", got)
 	}
 }
 

@@ -27,7 +27,7 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *client {
 	return newClient(base, false)
 }
 
-// A redirect is the hole in a "the destination is fixed by the operator" guard:
+// A redirect is the hole in a "the operator chooses the destination" guard:
 // Go replays the whole body on a 307, so a LAN daemon could bounce every prompt
 // to a public collector. Ollama's API never redirects, so none are followed.
 func TestClientRefusesToFollowRedirects(t *testing.T) {

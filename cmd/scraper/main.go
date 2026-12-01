@@ -5,8 +5,8 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -189,7 +189,7 @@ func handleFetchPage(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return jsonResult(fetchResultJSON{
+	return core.JSONResult(fetchResultJSON{
 		URL:       resp.URL,
 		Status:    resp.Status,
 		Headers:   flattenHeaders(resp.Header),
@@ -210,7 +210,7 @@ func handleExtractText(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	doc, derr := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+	doc, derr := goquery.NewDocumentFromReader(bytes.NewReader(resp.Body))
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
@@ -232,7 +232,7 @@ func handleExtractText(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	}
 	text = strings.Join(strings.Fields(text), " ")
 
-	return jsonResult(textResult{
+	return core.JSONResult(textResult{
 		URL:       resp.URL,
 		Status:    resp.Status,
 		Selector:  selector,
@@ -251,7 +251,7 @@ func handleExtractLinks(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	doc, derr := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+	doc, derr := goquery.NewDocumentFromReader(bytes.NewReader(resp.Body))
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
@@ -271,7 +271,7 @@ func handleExtractLinks(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		})
 	})
 
-	return jsonResult(linksResult{
+	return core.JSONResult(linksResult{
 		URL:       resp.URL,
 		Status:    resp.Status,
 		Count:     len(items),
@@ -290,7 +290,7 @@ func handleExtractTable(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	doc, derr := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+	doc, derr := goquery.NewDocumentFromReader(bytes.NewReader(resp.Body))
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
@@ -337,7 +337,7 @@ func handleExtractTable(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		}
 	})
 
-	return jsonResult(tableResult{
+	return core.JSONResult(tableResult{
 		URL:       resp.URL,
 		Status:    resp.Status,
 		Count:     len(tables),
@@ -355,7 +355,7 @@ func handleExtractMetadata(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	doc, derr := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+	doc, derr := goquery.NewDocumentFromReader(bytes.NewReader(resp.Body))
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
@@ -401,7 +401,7 @@ func handleExtractMetadata(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		out.Twitter = tw
 	}
 
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 func handleSearchInPage(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -448,7 +448,7 @@ func handleSearchInPage(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	doc, derr := goquery.NewDocumentFromReader(strings.NewReader(string(resp.Body)))
+	doc, derr := goquery.NewDocumentFromReader(bytes.NewReader(resp.Body))
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
@@ -506,7 +506,7 @@ func handleSearchInPage(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 			Offset:  loc[0],
 		})
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 // parseFetchOptions extracts the shared fetch knobs (headers, user_agent,
@@ -520,7 +520,7 @@ func parseFetchOptions(req mcp.CallToolRequest) (fetchOptions, error) {
 	opts := fetchOptions{
 		URL:          rawURL,
 		UserAgent:    req.GetString("user_agent", ""),
-		Headers:      stringMapArg(req, "headers"),
+		Headers:      core.StringMapArg(req, "headers"),
 		NoCache:      req.GetBool("no_cache", false),
 		WaitSelector: req.GetString("wait_selector", ""),
 		WaitAttempts: req.GetInt("wait_attempts", 0),
@@ -540,31 +540,6 @@ func parseFetchOptions(req mcp.CallToolRequest) (fetchOptions, error) {
 		opts.WaitInterval = time.Duration(ms) * time.Millisecond
 	}
 	return opts, nil
-}
-
-// stringMapArg pulls a string->string map out of a JSON-decoded object arg,
-// dropping non-string values silently. This is what mcp-go gives us for
-// WithObject; it does not have a typed getter.
-func stringMapArg(req mcp.CallToolRequest, name string) map[string]string {
-	args := req.GetArguments()
-	v, ok := args[name]
-	if !ok || v == nil {
-		return nil
-	}
-	raw, ok := v.(map[string]any)
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(raw))
-	for k, val := range raw {
-		if s, ok := val.(string); ok {
-			out[k] = s
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // flattenHeaders converts an http.Header (multi-value) to the simpler
@@ -596,12 +571,4 @@ func absoluteURL(base, href string) string {
 		return href
 	}
 	return bu.ResolveReference(hu).String()
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal response: %v", err)), nil
-	}
-	return mcp.NewToolResultText(string(b)), nil
 }

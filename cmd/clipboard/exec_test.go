@@ -52,10 +52,7 @@ func TestRunClipboardCmdRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := runClipboardCmd(context.Background(), bin, nil, []byte("hello world"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := runClipboardCmd(context.Background(), bin, nil, []byte("hello world"))
 	if res.ExitCode != 0 {
 		t.Fatalf("exit_code: %d, stderr: %q", res.ExitCode, res.Stderr)
 	}
@@ -74,10 +71,7 @@ func TestRunClipboardCmdNonZeroExit(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho oops 1>&2\nexit 7\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := runClipboardCmd(context.Background(), bin, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := runClipboardCmd(context.Background(), bin, nil, nil)
 	if res.ExitCode != 7 {
 		t.Errorf("exit_code: %d", res.ExitCode)
 	}
@@ -91,8 +85,8 @@ func TestRunClipboardCmdInvalidUTF8(t *testing.T) {
 	dir := t.TempDir()
 	// Stash the raw non-UTF-8 bytes in a file and cat it from the shim.
 	// printf '\xff' is not portable across all sh implementations (Termux's
-	// default sh prints the literal escape sequence), and a `cat` of a fixed
-	// file is unambiguous.
+	// default sh prints the literal escape sequence), while `cat` of a file
+	// written by the test emits exactly those bytes everywhere.
 	payload := filepath.Join(dir, "payload.bin")
 	if err := os.WriteFile(payload, []byte{0xff, 0xfe}, 0o644); err != nil {
 		t.Fatal(err)
@@ -101,10 +95,7 @@ func TestRunClipboardCmdInvalidUTF8(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat "+payload+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := runClipboardCmd(context.Background(), bin, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	res := runClipboardCmd(context.Background(), bin, nil, nil)
 	if res.ExitCode != 0 {
 		t.Fatalf("exit_code: %d", res.ExitCode)
 	}
@@ -113,33 +104,5 @@ func TestRunClipboardCmdInvalidUTF8(t *testing.T) {
 	}
 	if !strings.Contains(res.Stdout, "�") {
 		t.Errorf("expected U+FFFD replacement in Stdout, got %q", res.Stdout)
-	}
-}
-
-func TestCappedBufferTruncates(t *testing.T) {
-	cb := &cappedBuffer{max: 5}
-	n, _ := cb.Write([]byte("hello world"))
-	if n != len("hello world") {
-		t.Errorf("Write should report all bytes consumed, got %d", n)
-	}
-	if !cb.truncated {
-		t.Error("expected truncated=true")
-	}
-	if string(cb.Bytes()) != "hello" {
-		t.Errorf("buffer: %q", cb.Bytes())
-	}
-}
-
-func TestSafeUTF8(t *testing.T) {
-	if got := safeUTF8([]byte("plain ascii")); got != "plain ascii" {
-		t.Errorf("ascii: %q", got)
-	}
-	bad := []byte{0x68, 0xff, 0x69} // h <0xff> i
-	got := safeUTF8(bad)
-	if !strings.Contains(got, "h") || !strings.Contains(got, "i") {
-		t.Errorf("expected h…i with replacement, got %q", got)
-	}
-	if !strings.Contains(got, "�") {
-		t.Errorf("expected replacement char, got %q", got)
 	}
 }

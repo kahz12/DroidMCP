@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -45,9 +44,9 @@ func main() {
 	ctx := context.Background()
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
 	oauthClient := oauth2.NewClient(ctx, ts)
-	// Wrap the OAuth2 transport with our retry layer. The OAuth2 client is the
-	// outermost layer (it adds the Authorization header), so the retry sits
-	// between it and the default transport.
+	// Wrap the OAuth2 transport in the retry layer: retry → OAuth2 (adds the
+	// Authorization header) → default transport, so every retried attempt
+	// goes out authenticated.
 	oauthClient.Transport = newRetryTransport(oauthClient.Transport)
 
 	ghClient = github.NewClient(oauthClient)
@@ -108,18 +107,6 @@ func registerTools(s *core.DroidServer) {
 	registerPRTools(s)
 	registerFileTools(s)
 	registerSearchTools(s)
-}
-
-// jsonResult marshals v as indented JSON and returns it as a tool result. If
-// marshaling fails (which would indicate a programming error: an unexported
-// field tagged for JSON, a cyclic structure, etc.) we fall back to an error
-// result so the caller sees a useful message instead of an empty payload.
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal response: %v", err)), nil
-	}
-	return mcp.NewToolResultText(string(b)), nil
 }
 
 // paginationOpts reads optional per_page/page parameters and returns a

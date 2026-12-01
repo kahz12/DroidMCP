@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kahz12/droidmcp/internal/phone"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -180,7 +181,7 @@ func TestSendSMSRequiresText(t *testing.T) {
 }
 
 func TestSendSMSRejectsOversizeText(t *testing.T) {
-	big := strings.Repeat("a", maxBodyRunes+1)
+	big := strings.Repeat("a", phone.MaxBodyRunes+1)
 	if _, isErr := resultText(t, mustCall(t, handleSendSMS, map[string]any{"number": "+15551234567", "text": big})); !isErr {
 		t.Error("oversize text should be rejected")
 	}
@@ -216,24 +217,6 @@ func TestNormalizeNumber(t *testing.T) {
 			t.Errorf("normalizeNumber(%q) = %q, want %q", in, got, want)
 		}
 	}
-}
-
-func TestJSONPassthrough(t *testing.T) {
-	got, isErr := resultText(t, must(jsonPassthrough(`[{"id":1}]`+"\n")))
-	if isErr || got != `[{"id":1}]` {
-		t.Errorf("valid JSON should pass through trimmed, got %q err=%v", got, isErr)
-	}
-	got, isErr = resultText(t, must(jsonPassthrough("not json")))
-	if isErr || got != `{"raw":"not json"}` {
-		t.Errorf("non-JSON should be wrapped, got %q", got)
-	}
-}
-
-func must(res *mcp.CallToolResult, err error) *mcp.CallToolResult {
-	if err != nil {
-		panic(err)
-	}
-	return res
 }
 
 // permissionDenied is what Termux:API prints, with exit 0, when the app lacks

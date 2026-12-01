@@ -29,6 +29,7 @@ Versión en español: [`usage.es.md`](usage.es.md).
   - [mcp-sms](#mcp-sms)
   - [mcp-llm-proxy](#mcp-llm-proxy)
   - [mcp-automation](#mcp-automation)
+  - [mcp-calendar](#mcp-calendar)
 - [Recipes](#recipes)
 - [Troubleshooting](#troubleshooting)
 
@@ -175,6 +176,7 @@ variables and exec the binaries at device boot. The defaults:
 | sms | `3011` | `droidmcp-sms` |
 | llm-proxy | `3012` | `droidmcp-llmproxy` |
 | automation | `3013` | `droidmcp-automation` |
+| calendar | `3014` | `droidmcp-calendar` |
 
 ---
 
@@ -188,10 +190,10 @@ launching the binary.
 | Variable | Default | Notes |
 |----------|---------|-------|
 | `DROIDMCP_TRANSPORT` | `http` | `http`: Streamable HTTP at `/mcp` and legacy SSE at `/sse` on one loopback listener. `stdio`: MCP over stdin/stdout to the process that launched the server — no listener, so port, TLS and key are unused. Any other value stops the server at startup. |
-| `DROIDMCP_PORT` | per server, `3000`–`3013` ([table](#quick-start)) | TCP port for the HTTP listener (unused with stdio). Must be `1`–`65535` or the server refuses to start. |
+| `DROIDMCP_PORT` | per server, `3000`–`3014` ([table](#quick-start)) | TCP port for the HTTP listener (unused with stdio). Must be `1`–`65535` or the server refuses to start. |
 | `DROIDMCP_<SERVER>_RATE_LIMITS` | per server (only SMS sending has one: `10/h`) | Comma-separated `tool=N/unit` caps on tool calls, unit `s`, `m`, `h` or `d`; `*` caps every call to the server; `off` removes a built-in limit. E.g. `DROIDMCP_SMS_RATE_LIMITS=send_sms=3/h,*=120/m`. A sliding window: never more than N calls in any period. Applies over every transport. An unknown tool name or bad syntax stops the server at startup. |
 | `DROIDMCP_<SERVER>_DISABLED_TOOLS` | unset | Comma-separated tools to switch off, e.g. `DROIDMCP_TERMUX_DISABLED_TOOLS=run_command,termux_sms_send`. They are removed before the server starts: clients neither list nor call them. An unknown name stops the server at startup (and lists the valid ones), so a typo cannot leave a tool enabled. `<SERVER>` is the same name as in `DROIDMCP_<SERVER>_KEY`. |
-| `DROIDMCP_API_KEY` | unset | Global key required in `X-DroidMCP-Key`. Unset means dev mode (except filesystem/termux/media/sqlite/github/sms/automation, which refuse to start over HTTP without one). Unused over stdio. |
+| `DROIDMCP_API_KEY` | unset | Global key required in `X-DroidMCP-Key`. Unset means dev mode (except filesystem/termux/media/sqlite/github/sms/automation/calendar, which refuse to start over HTTP without one). Unused over stdio. |
 | `DROIDMCP_<SERVER>_KEY` | unset | Per-server override, e.g. `DROIDMCP_GITHUB_KEY`. Wins over the global key. |
 | `DROIDMCP_ALLOWED_HOSTS` | unset | Extra `Host` header values accepted besides loopback (comma-separated, no port). For reverse-proxy / port-forward front-ends. |
 | `DROIDMCP_TLS_CERT` | unset | PEM certificate path. Both cert and key must be set to enable HTTPS + HSTS. |
@@ -212,7 +214,7 @@ launching the binary.
 | `DROIDMCP_GITHUB_KEY` | github | unset | Required (this or `DROIDMCP_API_KEY`); no dev mode — the token grants full GitHub API access. |
 | `DROIDMCP_SCRAPER_ALLOW_PRIVATE` | scraper | off | Set to `1` to allow loopback / RFC1918 / link-local / CGNAT targets. Off by default for SSRF safety. |
 | `DROIDMCP_TERMUX_KEY` | termux | unset | Required (this or `DROIDMCP_API_KEY`); no dev mode. |
-| `DROIDMCP_TERMUX_ALLOWLIST` | termux | none (required) | Comma-separated programs `run_command` may start, matched by full command or basename. The server refuses to start without it; `*` (alone) explicitly allows any program and logs a warning. Not needed when `run_command` is in `DROIDMCP_TERMUX_DISABLED_TOOLS`. |
+| `DROIDMCP_TERMUX_ALLOWLIST` | termux | none (required) | Comma-separated programs `run_command` may start: command names (`ls`) or absolute paths. A listed name also allows the absolute path that name resolves to in the server's `PATH`, but no other file with that name. The server refuses to start without it, or with a relative path entry; `*` (alone) explicitly allows any program and logs a warning. Not needed when `run_command` is in `DROIDMCP_TERMUX_DISABLED_TOOLS`. |
 | `DROIDMCP_NETWORK_ALLOW_PUBLIC` | network | off | Set to `1` to allow non-private scan/`check_ports` targets. Off by default. |
 | `DROIDMCP_NETWORK_DB` | network | `~/.droidmcp/network-devices.json` | Path to the persistent device inventory JSON. |
 | `DROIDMCP_CLIPBOARD_HISTORY_ENTRIES` | clipboard | `32` | Max history entries. Clamped to `1`–`1024`. |
@@ -227,8 +229,14 @@ launching the binary.
 | `DROIDMCP_LLMPROXY_KEY` | llm-proxy | unset | Per-server key. Note the name has no separator: the server is `mcp-llm-proxy` but the variable is `LLMPROXY`, matching the `cmd/llmproxy` binary. A misspelling is not an error — the server starts in dev mode with auth disabled. |
 | `DROIDMCP_AUTOMATION_KEY` | automation | unset | Required (this or `DROIDMCP_API_KEY`); no dev mode — tasks run commands unattended. |
 | `DROIDMCP_AUTOMATION_ALLOWLIST` | automation | none (required) | Comma-separated command names or absolute paths that task scripts may start. The server refuses to start without it; there is no allow-all default. Builtins (`echo`, `printf`, `test`, …) need no entry. |
-| `DROIDMCP_AUTOMATION_DB` | automation | `~/.droidmcp/automation-tasks.json` | Path to the task store (tasks plus their recent runs). A corrupt file stops the server at startup instead of being overwritten. |
+| `DROIDMCP_AUTOMATION_DB` | automation | `~/.droidmcp/automation-tasks.json` | Path to the task store. Each task's recent runs live beside it, one file per task in a `-history` directory (`automation-tasks-history/` by default). A corrupt task store stops the server at startup instead of being overwritten. |
 | `DROIDMCP_AUTOMATION_TZ` | automation | `TZ`, then Android's zone | IANA time zone for cron expressions, e.g. `America/Bogota`. An unknown name stops the server at startup. |
+| `DROIDMCP_CALENDAR_KEY` | calendar | unset | Required (this or `DROIDMCP_API_KEY`); no dev mode — the server holds the CalDAV account's password. |
+| `DROIDMCP_CALDAV_URL` | calendar | none (required) | CalDAV address of the account: the server's DAV root, the calendar home, or one calendar's URL ([examples](#mcp-calendar)). Must be `https` unless the host is on the local network (loopback, private ranges, or CGNAT such as a Tailscale address), and must not carry credentials. |
+| `DROIDMCP_CALDAV_USERNAME` | calendar | unset | Account name. Set together with the password, or neither for a server without authentication. |
+| `DROIDMCP_CALDAV_PASSWORD` | calendar | unset | Password, preferably an app password the provider issues for this one client. |
+| `DROIDMCP_CALENDAR_DEFAULT` | calendar | first writable calendar | Calendar (name or path) `create_event` uses when the call names none. |
+| `DROIDMCP_CALENDAR_TZ` | calendar | `TZ`, then Android's zone | IANA time zone times are shown in, and local times without an offset are read in. An unknown name stops the server at startup. |
 
 The GitHub token is resolved in order: `GITHUB_TOKEN`, then `GITHUB_APP_TOKEN`,
 then `GITHUB_FINE_GRAINED_TOKEN`. The first one set is used and validated at
@@ -509,7 +517,10 @@ GitHub API).
 Chromium-free scraping on `net/http` + `goquery`. **SSRF protection is on by
 default**: targets resolving to loopback, RFC1918, IPv6 ULA, link-local,
 multicast, or CGNAT ranges are refused unless `DROIDMCP_SCRAPER_ALLOW_PRIVATE=1`.
-Responses are cached in an in-memory LRU with a 5-minute TTL; response bodies are
+Requests always go straight to the target: `HTTP_PROXY`/`HTTPS_PROXY` are
+ignored, because through a proxy the address check would see the proxy rather
+than the target. Responses are cached in an in-memory LRU with a 5-minute TTL
+(concurrent calls for the same page share one request); response bodies are
 capped at 10 MiB.
 
 **Common arguments** — accepted by every scraper tool:
@@ -559,8 +570,11 @@ stream is capped at 1 MiB.
 | `env_extra` | object | no | — | Extra environment variables on top of the parent env. Dynamic-linker overrides (`LD_*`, `DYLD_*`) are rejected — they could bypass the allowlist. |
 | `timeout_seconds` | number | no | `30` | Per-call timeout. Max `300`. |
 
-`command` must match one of the comma-separated entries of
-`DROIDMCP_TERMUX_ALLOWLIST` (by full value or basename) or the call is refused.
+`command` must be allowed by `DROIDMCP_TERMUX_ALLOWLIST` or the call is refused:
+a command name must be listed as such, and an absolute path must be listed
+itself or be the file a listed name resolves to in the server's `PATH` (so with
+`ls` listed, `/data/data/com.termux/files/usr/bin/ls` works, but a copy named
+`ls` elsewhere does not). Relative paths such as `./ls` are refused.
 The variable is mandatory: the server will not start without it, and allowing
 everything takes an explicit `*`. Note that the allowlist is a coarse control:
 an allowlisted interpreter (`sh`, `python`, …) can still run other code, so
@@ -603,10 +617,10 @@ you do not want with `DROIDMCP_TERMUX_DISABLED_TOOLS` (`install_pkg` and
 | Tool | Required args | Optional args |
 |------|---------------|---------------|
 | `termux_battery_status` | — | `timeout_seconds` |
-| `termux_location` | — | `provider` (`gps` default, `network`, `passive`), `request` (`once` default, `last`, `updates`), `timeout_seconds` |
+| `termux_location` | — | `provider` (`gps` default, `network`, `passive`), `request` (`once` default, `last`; `updates` is rejected: it streams forever), `timeout_seconds` |
 | `termux_notification` | — | `title`, `content`, `id` (reuse to replace a prior notification) |
 | `termux_toast` | `text` | — |
-| `termux_sms_send` | `number` (digits with an optional `+`, comma-separated), `text` | — (needs SMS permission granted to Termux:API). Sends a real message; validated like `mcp-sms`'s `send_sms`, with the body on stdin, and limited to 10 per hour by default (`DROIDMCP_TERMUX_RATE_LIMITS`). |
+| `termux_sms_send` | `number` (digits with an optional `+`, comma-separated), `text` | — (needs SMS permission granted to Termux:API). Sends a real message; validated like `mcp-sms`'s `send_sms` (body at most 4000 characters), with the body on stdin, and limited to 10 per hour by default (`DROIDMCP_TERMUX_RATE_LIMITS`). |
 | `termux_tts_speak` | `text` | `language` (BCP47, e.g. `en-US`), `rate` (`1.0` = normal), `pitch` (`1.0` = normal) |
 
 ### mcp-network
@@ -626,7 +640,9 @@ IP, MAC (from ARP), and open ports, and records them in the inventory.
 | `timeout_seconds` | number | no | `30` | Per-call timeout. Max `120`. |
 
 **`check_ports`** — concurrent TCP port check on one host. Returns
-`{host, resolved, ports: [{port, open}]}`.
+`{host, resolved, ports: [{port, open, unchecked}], note}`. A port the timeout
+ran out on before it could be probed is `"unchecked": true`: its state is
+unknown, not closed, and `note` says so.
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
@@ -961,7 +977,10 @@ Returns the API's JSON array (`id`, `tag`, `key`, `group`, `packageName`,
 `title`, `content`, `when`). Requires the **Notification Access** permission to
 be granted to Termux:API in Android settings. Without it the list is empty or,
 on some devices, `termux-notification-list` never answers; the call then times
-out with an error that says which access to grant.
+out with an error that says which access to grant. On Android 13 and later,
+Android may refuse that access to a Termux:API installed from an APK file until
+you allow restricted settings for it (see
+[Troubleshooting](#troubleshooting)).
 
 **`dismiss_notification`** — remove a notification via
 `termux-notification-remove`. Takes a required `id` (one previously passed to
@@ -1234,11 +1253,14 @@ own zone (`getprop persist.sys.timezone`); without that last step a Go binary on
 Android would see UTC. `list_tasks` reports the zone in use and every `next_run`
 carries its offset — check it after creating the first task.
 
-Tasks and the newest 20 runs of each, with the last 4 KiB of output per stream,
-live in `DROIDMCP_AUTOMATION_DB` (default `~/.droidmcp/automation-tasks.json`,
-mode `0600`), rewritten atomically on every change. A corrupt file stops the
-server at startup rather than being replaced by an empty one: move it aside to
-start fresh. At most 50 tasks.
+Tasks live in `DROIDMCP_AUTOMATION_DB` (default
+`~/.droidmcp/automation-tasks.json`, mode `0600`), and the newest 20 runs of each,
+with the last 4 KiB of output per stream, in a file per task under the
+`-history` directory beside it (`automation-tasks-history/`). Every file is
+rewritten atomically, and a finished run rewrites only its own task's history. A
+corrupt task store stops the server at startup rather than being replaced by an
+empty one: move it aside to start fresh. An unreadable history file only loses
+that task's past runs. At most 50 tasks.
 
 **`create_task`** — store and schedule a script. Give exactly one of `cron` or
 `interval_seconds`. Cron has five fields (minute, hour, day of month, month, day
@@ -1297,6 +1319,169 @@ stream). The newest 20 runs are kept per task.
 |----------|------|:---:|---------|-------------|
 | `id` | string | yes | — | Task id. |
 | `limit` | number | no | `20` | Max runs returned. Max `20`. |
+
+### mcp-calendar
+
+Calendar events on a CalDAV account. Termux:API has no calendar commands and
+Android's calendar provider is out of an app's reach without root, so the
+server talks [CalDAV](https://www.rfc-editor.org/rfc/rfc4791) to the account the
+phone's calendar syncs with — through [DAVx⁵](https://www.davx5.com/) or the
+provider's own app. An event created here appears on the phone at the next
+sync, and one created on the phone is visible here once it has synced up.
+
+**Configuration.** `DROIDMCP_CALDAV_URL` is the CalDAV address; the server
+discovers the account's calendars from it (current-user-principal, then the
+calendar home). A URL that already names the calendar home, or one calendar,
+works too. Credentials go in `DROIDMCP_CALDAV_USERNAME` and
+`DROIDMCP_CALDAV_PASSWORD` — use an app password where the provider offers one —
+and never in the URL. Some addresses:
+
+| Provider | `DROIDMCP_CALDAV_URL` | Password |
+|----------|-----------------------|----------|
+| Nextcloud | `https://cloud.example.com/remote.php/dav` | An app password (Settings → Security → Devices & sessions) |
+| Fastmail | `https://caldav.fastmail.com/dav/` | An app password with CalDAV access |
+| iCloud | `https://caldav.icloud.com` | An app-specific password from appleid.apple.com. iCloud keeps each account's calendars on its own host (`pNN-caldav.icloud.com`); if discovery fails, use that host instead. |
+| Radicale | `http://127.0.0.1:5232/` (or its LAN address) | The Radicale user's password |
+| Baïkal | `https://dav.example.com/dav.php/` | The Baïkal user's password |
+
+Google Calendar is not supported: its CalDAV endpoint only accepts OAuth.
+
+```bash
+export DROIDMCP_CALENDAR_KEY="$(openssl rand -base64 32)"
+export DROIDMCP_CALDAV_URL=https://cloud.example.com/remote.php/dav
+export DROIDMCP_CALDAV_USERNAME=alice
+export DROIDMCP_CALDAV_PASSWORD='app-password'
+droidmcp-calendar
+```
+
+At startup the server tries the account once and logs how many calendars it
+found. When that fails — a phone often boots before it has a network — it logs
+a warning and starts anyway; every tool discovers again when called. The
+calendar list is then cached for 5 minutes.
+
+**Safeguards.**
+
+- **No dev mode.** It refuses to start over HTTP without
+  `DROIDMCP_CALENDAR_KEY` or `DROIDMCP_API_KEY`.
+- **The server is fixed.** The address comes only from `DROIDMCP_CALDAV_URL`.
+  Tool arguments choose calendars and events on that server; an event `id` must
+  be a path inside one of the account's calendars, so a call cannot reach
+  another resource on the server.
+- **No password in the clear.** Plain `http` is refused unless the host is
+  loopback, on the local network or a CGNAT/Tailscale address, and a redirect to another host or scheme is
+  not followed.
+- **No lost updates.** `update_event` and `delete_event` send the event's ETag
+  as `If-Match`, so a change made on the phone or another client after the tool
+  read the event is not overwritten; the call fails and asks to retry.
+  `create_event` sends `If-None-Match: *` and never replaces an existing event.
+
+**Times.** Arguments take RFC 3339 (`2026-12-01T10:00:00+01:00`), a local time
+without offset read in the server's time zone (`2026-12-01T10:00`), or a date
+(`2026-12-01`). Results are in the server's time zone: `DROIDMCP_CALENDAR_TZ` if
+set, else `TZ`, else Android's own zone; every result reports it in `time_zone`.
+All-day events have dates, and `end` is their last day — a two-day event from
+the 24th shows `start: 2026-12-24`, `end: 2026-12-25`. Events the server stores
+in a named zone (`TZID`) are converted: IANA names, the prefixed forms some
+clients write (`/mozilla.org/…/Europe/Madrid`) and the common Windows names
+Outlook uses are understood; any other zone is read as the server's time zone.
+New events are written in UTC (all-day ones as dates); a changed event keeps the
+zone it had.
+
+**Recurring events.** `list_events` and `check_availability` expand recurring
+events themselves — `RRULE`, `RDATE`, `EXDATE` and changed single occurrences
+(`RECURRENCE-ID`) — so the result does not depend on the server's own expansion.
+Each occurrence carries the series' `id` and its `recurrence_id`. A rule so
+dense it would take more than 100,000 steps to reach the range (every minute
+for years) is cut short and reported in `notes`. `update_event` and
+`delete_event` act on the whole series; occurrences changed individually keep
+their own times.
+
+**`list_calendars`** — the calendars that hold events, with `path`, `name`,
+`description`, `color`, `read_only`, and `default` marking where `create_event`
+puts an event when no calendar is given. Calendars for tasks only (`VTODO`) are
+not listed. Returns `{time_zone, count, calendars}`.
+
+**`list_events`** — the events that meet a range, sorted by start. Returns
+`{time_zone, start, end, count, truncated, events, notes}`; each event has `id`,
+`calendar`, `uid`, `summary`, `description`, `location`, `start`, `end`,
+`all_day`, `status`, and for an occurrence of a series `recurring` and
+`recurrence_id`. `notes` lists what could not be read (a calendar, an event)
+without failing the call.
+
+| Argument | Type | Required | Default | Description |
+|----------|------|:---:|---------|-------------|
+| `start` | string | no | now | Range start. |
+| `end` | string | no | 7 days after start | Range end; a date covers that whole day. Max range 366 days. |
+| `calendar` | string | no | every calendar | Name or path of one calendar. |
+| `query` | string | no | — | Keep events whose summary, description or location contains this text (case-insensitive). |
+| `max_results` | number | no | `200` | Max `1000`. `truncated` says when more matched. |
+| `timeout_seconds` | number | no | `30` | Max `120`. |
+
+**`create_event`** — create an event. A date as `start` makes an all-day event;
+a time makes a timed one that ends at `end`, after `duration_minutes`, or an
+hour later. Returns `{created, event}`, with the new event's `id`.
+
+| Argument | Type | Required | Default | Description |
+|----------|------|:---:|---------|-------------|
+| `summary` | string | yes | — | Title. |
+| `start` | string | yes | — | Start, or the first day of an all-day event. |
+| `end` | string | no | start + 1 hour, or the same day | End, or the last day of an all-day event. Same kind as `start`. |
+| `duration_minutes` | number | no | — | Length of a timed event, instead of `end`. |
+| `description` | string | no | — | Notes. |
+| `location` | string | no | — | Location. |
+| `calendar` | string | no | `DROIDMCP_CALENDAR_DEFAULT`, else the first writable calendar | Name or path. A read-only calendar is refused. |
+| `timeout_seconds` | number | no | `30` | Max `120`. |
+
+```json
+{"summary": "Dentist", "start": "2026-12-02T10:00", "duration_minutes": 45, "location": "Calle Mayor 1"}
+```
+
+**`update_event`** — change an event by `id`. Only the fields given change; an
+empty `description` or `location` removes it; a new `start` alone keeps the
+event's length (in days, for an all-day event). Passing a date where the event
+had a time turns it into an all-day event, and the other way round. Returns
+`{updated, event}`.
+
+| Argument | Type | Required | Default | Description |
+|----------|------|:---:|---------|-------------|
+| `id` | string | yes | — | Event id from `list_events` or `create_event`. |
+| `summary` | string | no | — | New title (cannot be empty). |
+| `start` | string | no | — | New start. |
+| `end` | string | no | — | New end, or last day of an all-day event. |
+| `duration_minutes` | number | no | — | New length of a timed event, instead of `end`. |
+| `description` | string | no | — | New notes; empty removes them. |
+| `location` | string | no | — | New location; empty removes it. |
+| `timeout_seconds` | number | no | `30` | Max `120`. |
+
+**`delete_event`** — delete an event (a whole series, for a recurring one), then
+read it back to confirm the server no longer has it. Returns `{deleted,
+verified, id, summary, calendar, series}`; `verified: false` with a `note` means
+the deletion was accepted but could not be read back.
+
+| Argument | Type | Required | Default | Description |
+|----------|------|:---:|---------|-------------|
+| `id` | string | yes | — | Event id. |
+| `timeout_seconds` | number | no | `30` | Max `120`. |
+
+**`check_availability`** — busy and free time in a range. Returns
+`{time_zone, start, end, busy, free, free_minutes, truncated, notes}`: `busy`
+holds merged blocks with the events in each, `free` the gaps of at least
+`min_free_minutes` (at most 500). An event blocks time unless it is cancelled or
+marked transparent ("free" in most apps); all-day events only block time when
+marked busy (`TRANSP:OPAQUE`), since birthdays and holidays do not fill the day.
+
+| Argument | Type | Required | Default | Description |
+|----------|------|:---:|---------|-------------|
+| `start` | string | no | now | Range start. |
+| `end` | string | no | 24 hours after start | Range end; a date covers that whole day. Max range 62 days. |
+| `calendars` | string | no | every calendar | Comma-separated names or paths. |
+| `min_free_minutes` | number | no | `30` | Shortest free slot reported, `1`–`1440`. |
+| `day_start` / `day_end` | string | no | whole day | Only report free time between these times of day (`HH:MM`, wall clock), e.g. `09:00` and `18:00`. Give both. |
+| `timeout_seconds` | number | no | `30` | Max `120`. |
+
+```json
+{"start": "2026-12-01", "end": "2026-12-05", "day_start": "09:00", "day_end": "18:00", "min_free_minutes": 60}
+```
 
 ---
 
@@ -1357,7 +1542,7 @@ shows the `next_run` (check the time zone), and `task_history` keeps the newest
 | Symptom | Cause and fix |
 |---------|---------------|
 | Server exits immediately, logs `requires DROIDMCP_ROOT` | `mcp-filesystem`, `mcp-media`, or `mcp-sqlite` was started without `DROIDMCP_ROOT`. Set it to a real directory. |
-| Server exits, logs `requires DROIDMCP_..._KEY or DROIDMCP_API_KEY` | `mcp-filesystem`/`mcp-termux`/`mcp-media`/`mcp-sqlite`/`mcp-github`/`mcp-sms`/`mcp-automation` need a key. Set one; they have no dev mode. |
+| Server exits, logs `requires DROIDMCP_..._KEY or DROIDMCP_API_KEY` | `mcp-filesystem`/`mcp-termux`/`mcp-media`/`mcp-sqlite`/`mcp-github`/`mcp-sms`/`mcp-automation`/`mcp-calendar` need a key. Set one; they have no dev mode. |
 | Clients get `403 forbidden host` | The request's `Host` header is not loopback. Connect via `localhost`/`127.0.0.1`/`::1`, or add the front-end hostname to `DROIDMCP_ALLOWED_HOSTS`. |
 | Server exits, logs `DROIDMCP_PORT out of range` or `not a directory` | Config validation failed. Port must be `1`–`65535`; `DROIDMCP_ROOT` must exist and be a directory. |
 | Clients get `401 unauthorized` | A key is configured but the client isn't sending `X-DroidMCP-Key`, or it doesn't match. `/healthz` is exempt, so a working health probe with failing tool calls points at the header. |
@@ -1378,7 +1563,8 @@ shows the `next_run` (check the time zone), and `task_history` keeps the newest
 | `mcp-sensors` `get_brightness` errors with `cannot read screen brightness` | The device restricts the Android settings provider (Termux:API cannot read brightness at all). The other sensor tools are unaffected. |
 | `mcp-sensors` `get_location` times out | A fresh GPS fix needs sky view and can exceed the timeout. Use `request: "last"` for the cached fix, `provider: "network"` for a coarse one, or raise `timeout_seconds`. |
 | `mcp-notifications` `list_notifications` returns an empty array, or times out with `did not answer within …` | Termux:API lacks the **Notification Access** permission. Grant it to Termux:API in Android's *Notification access* settings; posting and dismissing still work without it. |
-| A Termux:API tool fails with `Please grant the following permission to use this command: android.permission.…` | The Termux:API app lacks that permission (SMS, contacts, location, …). Grant it in Android Settings → Apps → Termux:API → Permissions and retry. |
+| Granting Termux:API *Notification access* (or another sensitive permission) fails with **Restricted setting** / **App was denied access** | Android 13 and later restrict these settings for apps installed by opening an APK file — a Termux:API APK downloaded from GitHub and opened from a file manager or browser, for example. Open Settings → Apps → Termux:API → ⋮ (top right) → **Allow restricted settings**, confirm with your PIN or fingerprint, then grant the access again. The menu item appears only after Android has refused once. |
+| A Termux:API tool fails with `Please grant the following permission to use this command: android.permission.…` | The Termux:API app lacks that permission (SMS, contacts, location, …). Grant it in Android Settings → Apps → Termux:API → Permissions and retry. If Android refuses it as a restricted setting, see the row above. |
 | `mcp-clipboard` `get_clipboard` returns empty text with a `note` | Android 10+ lets only the foreground app read the clipboard. Bring Termux to the foreground and read again; the clipboard may not really be empty. |
 | `mcp-notifications` `get_dnd_status` errors with `cannot read Do Not Disturb state` | The device restricts the Android settings provider (Termux:API has no DND getter). The other notification tools are unaffected. |
 | `mcp-llm-proxy` exits, logs `cannot use the configured Ollama host` | `DROIDMCP_OLLAMA_HOST` is unparseable, uses a scheme other than http/https, or points outside the device/LAN. Fix the value, or set `DROIDMCP_LLMPROXY_ALLOW_REMOTE=1` if a remote daemon is intended. |
@@ -1398,3 +1584,8 @@ shows the `next_run` (check the time zone), and `task_history` keeps the newest
 
 For anything security-related — exposure, keys, TLS, the full threat model —
 see [`security.md`](security.md).
+| `mcp-calendar` exits, logs `must use https for a server outside the local network` | `DROIDMCP_CALDAV_URL` is plain `http` to a public host, which would send the password in the clear. Use the provider's `https` address. |
+| `mcp-calendar` logs `CalDAV account not reachable yet` or tools return `CalDAV discovery … failed` | The URL, credentials or network are wrong. A `401` means the username or (app) password; a `404` usually means the URL is not the DAV root — use the one in the [provider table](#mcp-calendar), or a calendar's own URL. |
+| `update_event`/`delete_event` say `the event changed on the server after it was read` | The event was edited elsewhere (the phone synced, another client) between the read and the write. List it again and retry. |
+| An event created with `create_event` does not show on the phone | The phone has not synced yet. Sync the account in DAVx⁵ (or the provider's app); check that the calendar is enabled there. |
+| Event times are off by some hours | The server is using another time zone. Every result shows `time_zone`; set `DROIDMCP_CALENDAR_TZ` (e.g. `Europe/Madrid`) and restart. |

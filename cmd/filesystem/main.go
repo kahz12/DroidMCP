@@ -155,6 +155,7 @@ func registerTools(s *core.DroidServer) {
 	s.MCPServer.AddTool(searchFilesTool, handleSearchFiles)
 
 	// delete_file: Removes a file or directory; recursive flag opts into rm -rf.
+	// A missing path is an error in both modes, and the root itself is refused.
 	deleteFileTool := mcp.NewTool("delete_file",
 		mcp.WithDescription("Delete a file or directory"),
 		mcp.WithString("path", mcp.Required(), mcp.Description("Path to the file/dir relative to root")),
@@ -162,7 +163,8 @@ func registerTools(s *core.DroidServer) {
 	)
 	s.MCPServer.AddTool(deleteFileTool, handleDeleteFile)
 
-	// move_file: Atomically renames/moves files within the same filesystem.
+	// move_file: Atomically renames/moves files within the same filesystem,
+	// creating the destination's missing parent directories first.
 	moveFileTool := mcp.NewTool("move_file",
 		mcp.WithDescription("Move or rename a file/directory (creates parent dirs of the destination)"),
 		mcp.WithString("source", mcp.Required(), mcp.Description("Source path relative to root")),
@@ -234,7 +236,7 @@ func handleReadFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 			"length %d exceeds max read size of %d bytes; read in smaller ranges", length, maxReadBytes)), nil
 	}
 
-	f, err := os.Open(fullPath)
+	f, err := pathsec.OpenRegular(fullPath)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -289,7 +291,7 @@ func handleReadFileLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		return mcp.NewToolResultError("end must be >= start"), nil
 	}
 
-	f, err := os.Open(fullPath)
+	f, err := pathsec.OpenRegular(fullPath)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -308,13 +310,29 @@ func handleReadFileLines(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		if end != 0 && line > end {
 			break
 		}
-		out.WriteString(scanner.Text())
+		// The same memory cap as read_file: a range that would not fit is
+		// refused rather than returned cut short.
+		text := scanner.Bytes()
+		if int64(out.Len())+int64(len(text))+1 > maxReadBytes {
+			return mcp.NewToolResultError(fmt.Sprintf(
+				"lines %d to %s exceed the max read size of %d bytes (line %d does not fit); request fewer lines", start, lineRangeEnd(end), maxReadBytes, line)), nil
+		}
+		out.Write(text)
 		out.WriteByte('\n')
 	}
 	if err := scanner.Err(); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	return mcp.NewToolResultText(out.String()), nil
+}
+
+// lineRangeEnd renders read_file_lines' end for a message: 0 means the end of
+// the file.
+func lineRangeEnd(end int) string {
+	if end == 0 {
+		return "the end of the file"
+	}
+	return strconv.Itoa(end)
 }
 
 func handleWriteFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -450,7 +468,13 @@ func handleSearchFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 			return ctx.Err()
 		}
 		if err != nil {
-			return nil // Skip items with permission errors
+			// A search root that cannot be read is the caller's mistake (a
+			// typo, a file) and must say so; below it, skip what cannot be
+			// read (permissions) and keep searching.
+			if path == searchRoot {
+				return err
+			}
+			return nil
 		}
 		if matchFn(d.Name()) {
 			rel, _ := filepath.Rel(searchRoot, path)
@@ -605,14 +629,7 @@ func handleCopyFile(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 // copyRegularFile copies a single regular file from src to dst, keeping the
 // source's permission bits. Parent directories are created with 0755.
 func copyRegularFile(src, dst string) error {
-	// Check the type before opening: open(2) on a FIFO blocks until a writer
-	// appears, which would hang the handler before the check below could run.
-	if info, err := os.Stat(src); err != nil {
-		return err
-	} else if !info.Mode().IsRegular() {
-		return fmt.Errorf("source is not a regular file: %s", src)
-	}
-	in, err := os.Open(src)
+	in, err := pathsec.OpenRegular(src)
 	if err != nil {
 		return err
 	}
@@ -620,9 +637,6 @@ func copyRegularFile(src, dst string) error {
 	source, err := in.Stat()
 	if err != nil {
 		return err
-	}
-	if !source.Mode().IsRegular() {
-		return fmt.Errorf("source is not a regular file: %s", src)
 	}
 	if target, err := os.Stat(dst); err == nil && os.SameFile(source, target) {
 		return fmt.Errorf("source and destination are the same file")
@@ -665,7 +679,12 @@ func copyDir(src, dst string) error {
 	if pathsec.Within(realDst, realSrc) {
 		return fmt.Errorf("destination must not contain the source directory")
 	}
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	// Directories are created writable by their owner so the copy can fill
+	// them, and take the source's permissions once their contents are in:
+	// creating a read-only directory with its final mode would stop the copy
+	// at its first file.
+	var restore []dirPerm
+	walkErr := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -692,10 +711,49 @@ func copyDir(src, dst string) error {
 			if err != nil {
 				return err
 			}
-			return os.MkdirAll(target, info.Mode().Perm())
+			perm := info.Mode().Perm()
+			_, statErr := os.Lstat(target)
+			if err := os.MkdirAll(target, perm|0o700); err != nil {
+				return err
+			}
+			// A directory that already existed keeps the mode it had.
+			if os.IsNotExist(statErr) && perm&0o700 != 0o700 {
+				restore = append(restore, dirPerm{path: target, perm: perm})
+			}
+			return nil
 		}
 		return copyRegularFile(path, target)
 	})
+	restoreErr := restorePerms(restore)
+	if walkErr != nil {
+		return walkErr
+	}
+	return restoreErr
+}
+
+// dirPerm is a directory copyDir created with extra owner permissions, and
+// the permissions it should end up with.
+type dirPerm struct {
+	path string
+	perm os.FileMode
+}
+
+// restorePerms takes back the owner bits copyDir added that the source
+// directory did not have. Clearing only those bits keeps whatever the umask
+// removed when the directory was created, so the result matches a directory
+// created with the source's mode in the first place.
+func restorePerms(dirs []dirPerm) error {
+	var first error
+	for i := len(dirs) - 1; i >= 0; i-- {
+		info, err := os.Stat(dirs[i].path)
+		if err == nil {
+			err = os.Chmod(dirs[i].path, info.Mode().Perm()&^(0o700&^dirs[i].perm))
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // typeFromDirEntry classifies a fs.DirEntry without calling Info().

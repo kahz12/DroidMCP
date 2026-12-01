@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/termuxapi"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -14,7 +15,15 @@ import (
 // notificationAccessHint explains a list_notifications timeout. Without
 // Notification Access, termux-notification-list never answers: it neither
 // prints an error nor exits, so the timeout is the only signal there is.
-const notificationAccessHint = "%s did not answer within %s. It waits without answering when Termux:API has no Notification Access: grant it in Android Settings → Apps → Special app access → Notification access → Termux:API, then retry"
+//
+// Granting that access can itself be refused. Since Android 13, an app
+// installed by opening its APK file (a Termux:API APK downloaded from GitHub
+// and opened from a file manager or browser, say) may not get Notification
+// Access until the user allows restricted settings for it; Android then shows
+// "Restricted setting" / "App was denied access" instead of the switch, and
+// the hint says how to get past that.
+const notificationAccessHint = "%s did not answer within %s. It waits without answering when Termux:API has no Notification Access: grant it in Android Settings → Apps → Special app access → Notification access → Termux:API, then retry. " +
+	"If Android refuses with \"Restricted setting\" or \"App was denied access\" (Android 13+ with Termux:API installed from an APK), first open Settings → Apps → Termux:API → ⋮ menu → Allow restricted settings, then grant the access"
 
 // validPriorities is the set termux-notification accepts for --priority.
 var validPriorities = map[string]bool{
@@ -51,11 +60,8 @@ func handleSendNotification(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err := ensureBinaries(binNotify); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runCmd(ctx, binNotify, args, reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runCmd(ctx, binNotify, args, reqTimeout(req, defaultExecTimeout))
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
@@ -64,7 +70,7 @@ func handleSendNotification(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	// termux-notification prints nothing on success. We can only echo back the
 	// id the caller supplied; a system-assigned id is not reported by the tool.
-	return jsonResult(sendResult{Sent: true, ID: id})
+	return core.JSONResult(sendResult{Sent: true, ID: id})
 }
 
 func handleListNotifications(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -72,10 +78,7 @@ func handleListNotifications(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	timeout := reqTimeout(req, defaultExecTimeout)
-	res, err := runCmd(ctx, binNotifyList, nil, timeout)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	res := runCmd(ctx, binNotifyList, nil, timeout)
 	if res.TimedOut {
 		return mcp.NewToolResultError(fmt.Sprintf(notificationAccessHint, binNotifyList, timeout)), nil
 	}
@@ -86,7 +89,7 @@ func handleListNotifications(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if msg, failed := termuxapi.Failure(binNotifyList, res.Stdout); failed {
 		return mcp.NewToolResultError(msg), nil
 	}
-	return jsonPassthrough(res.Stdout)
+	return core.RawJSONResult(res.Stdout)
 }
 
 type dismissResult struct {
@@ -104,18 +107,15 @@ func handleDismissNotification(ctx context.Context, req mcp.CallToolRequest) (*m
 	}
 	// Pass id after a "--" separator so an id beginning with "-" is treated as
 	// the positional argument, not parsed as an option by the wrapper's getopts.
-	res, err := runCmd(ctx, binNotifyRemove, []string{"--", id}, reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runCmd(ctx, binNotifyRemove, []string{"--", id}, reqTimeout(req, defaultExecTimeout))
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
 	if msg, failed := termuxapi.Failure(binNotifyRemove, res.Stdout); failed {
 		return mcp.NewToolResultError(msg), nil
 	}
-	return jsonResult(dismissResult{Dismissed: true, ID: id})
+	return core.JSONResult(dismissResult{Dismissed: true, ID: id})
 }
 
 // zenModeNames maps Android's global zen_mode integer to a readable label.
@@ -139,10 +139,7 @@ func handleGetDNDStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if err := ensureBinaries(binSettings); err != nil {
 		return mcp.NewToolResultError(dndUnavailableHint + " (`settings` binary not found)"), nil
 	}
-	res, err := runCmd(ctx, binSettings, []string{"get", "global", "zen_mode"}, reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	res := runCmd(ctx, binSettings, []string{"get", "global", "zen_mode"}, reqTimeout(req, defaultExecTimeout))
 	zen, perr := parseSettingsInt(res.Stdout)
 	if res.ExitCode != 0 || res.TimedOut || perr != nil {
 		detail := strings.TrimSpace(res.Stderr)
@@ -156,7 +153,7 @@ func handleGetDNDStatus(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if !ok {
 		mode = "unknown"
 	}
-	return jsonResult(dndResult{
+	return core.JSONResult(dndResult{
 		DNDEnabled: zen != 0,
 		Mode:       mode,
 		ZenMode:    zen,
@@ -172,26 +169,4 @@ func parseSettingsInt(stdout string) (int, error) {
 		return 0, fmt.Errorf("no value (got %q)", s)
 	}
 	return strconv.Atoi(s)
-}
-
-// jsonPassthrough returns stdout as-is when it already is a JSON document, and
-// wraps it as {"raw": …} otherwise.
-func jsonPassthrough(stdout string) (*mcp.CallToolResult, error) {
-	s := strings.TrimSpace(stdout)
-	if s != "" && json.Valid([]byte(s)) {
-		return mcp.NewToolResultText(s), nil
-	}
-	body, err := json.Marshal(map[string]string{"raw": s})
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
 }

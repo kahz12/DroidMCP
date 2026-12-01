@@ -373,21 +373,6 @@ func TestSSRFBlocksHandler(t *testing.T) {
 	}
 }
 
-func TestStringMapArg(t *testing.T) {
-	got := stringMapArg(callRequest(map[string]any{
-		"headers": map[string]any{"A": "1", "B": 2, "C": "3"},
-	}), "headers")
-	if got["A"] != "1" || got["C"] != "3" {
-		t.Fatalf("unexpected map: %+v", got)
-	}
-	if _, ok := got["B"]; ok {
-		t.Fatal("non-string value B should be dropped")
-	}
-	if r := stringMapArg(callRequest(map[string]any{}), "headers"); r != nil {
-		t.Fatalf("expected nil for missing arg, got %v", r)
-	}
-}
-
 func TestParseFetchOptionsTimeoutCap(t *testing.T) {
 	opts, err := parseFetchOptions(callRequest(map[string]any{
 		"url":             "https://example.com/",

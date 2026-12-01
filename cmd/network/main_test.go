@@ -519,3 +519,30 @@ func sliceContains(s []string, want string) bool {
 	}
 	return false
 }
+
+// Ports the deadline ran out on are reported as unknown, not as closed.
+func TestHandleCheckPortsMarksUncheckedPorts(t *testing.T) {
+	t.Setenv("DROIDMCP_NETWORK_ALLOW_PUBLIC", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res, err := handleCheckPorts(ctx, callRequest(map[string]any{"host": "127.0.0.1", "ports": "22,80,443"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, isErr := resultText(t, res)
+	if isErr {
+		t.Fatal(text)
+	}
+	var got checkPortsResult
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Note == "" || len(got.Ports) != 3 {
+		t.Fatalf("got %+v, want three ports and a note", got)
+	}
+	for _, p := range got.Ports {
+		if !p.Unchecked || p.Open {
+			t.Errorf("port %d: %+v, want unchecked", p.Port, p)
+		}
+	}
+}

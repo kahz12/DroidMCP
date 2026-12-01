@@ -22,6 +22,10 @@ const maxScanHosts = 4096
 // goroutine pressure manageable.
 const scanWorkerLimit = 128
 
+// errSubnetCapped reports that the subnet was larger than maxScanHosts and
+// only its first maxScanHosts addresses were scanned.
+var errSubnetCapped = fmt.Errorf("subnet too large; capped at %d hosts", maxScanHosts)
+
 // scannedHost is what the scanner returns per active host. MAC is best-effort
 // (read from /proc/net/arp after the scan); empty string when unknown.
 type scannedHost struct {
@@ -30,10 +34,13 @@ type scannedHost struct {
 	OpenPorts []string `json:"open_ports,omitempty"`
 }
 
-// scanSubnet performs a TCP SYN-style probe of every host in cidr. It honours
-// ctx (so the caller can cancel), enforces maxScanHosts, caps concurrency at
-// scanWorkerLimit and skips the network/broadcast addresses for masks that
-// have them. Returns the active hosts sorted by IP.
+// scanSubnet probes every host in cidr with a full TCP connect to ports 80, 22
+// and 443; a host counts as active when any of them accepts. Connect probes
+// need no privileges, unlike raw SYN scanning, which needs CAP_NET_RAW and so
+// root on Android. It honours ctx (so the caller can cancel), enforces
+// maxScanHosts, caps concurrency at scanWorkerLimit and skips the
+// network/broadcast addresses for masks that have them. Returns the active
+// hosts sorted by IP.
 func scanSubnet(ctx context.Context, ipnet *net.IPNet) ([]scannedHost, error) {
 	ip4 := ipnet.IP.To4()
 	if ip4 == nil {
@@ -68,11 +75,8 @@ func scanSubnet(ctx context.Context, ipnet *net.IPNet) ([]scannedHost, error) {
 	portsToTry := []string{"80", "22", "443"}
 
 	for offset := startOffset; offset < endOffset; offset++ {
-		select {
-		case <-ctx.Done():
-			wg.Wait()
-			return collectResults(results), ctx.Err()
-		default:
+		if ctx.Err() != nil {
+			break
 		}
 		target := uint32ToIPv4(networkInt + uint32(offset)).String()
 		wg.Add(1)
@@ -98,12 +102,18 @@ func scanSubnet(ctx context.Context, ipnet *net.IPNet) ([]scannedHost, error) {
 	}
 	wg.Wait()
 
+	// Whatever was found is returned, with its MACs, even when the scan was
+	// cut short. The error says why it is partial: ctx ending, the cap, or
+	// both; main.go turns it into the result's note.
 	hosts := collectResults(results)
 	enrichWithARP(hosts)
-	if capped {
-		// Surface the cap to the caller via a sentinel error wrapped with the
-		// data; main.go decides whether it's fatal.
-		return hosts, fmt.Errorf("subnet too large; capped at %d hosts", maxScanHosts)
+	switch {
+	case ctx.Err() != nil && capped:
+		return hosts, fmt.Errorf("%w; %w", ctx.Err(), errSubnetCapped)
+	case ctx.Err() != nil:
+		return hosts, ctx.Err()
+	case capped:
+		return hosts, errSubnetCapped
 	}
 	return hosts, nil
 }

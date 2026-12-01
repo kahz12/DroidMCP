@@ -289,18 +289,6 @@ func TestHandleReadEnvRedactsCredentials(t *testing.T) {
 	}
 }
 
-func TestStringMapArgDropsNonStrings(t *testing.T) {
-	got := stringMapArg(callRequest(map[string]any{
-		"env_extra": map[string]any{"A": "1", "B": 2, "C": "3"},
-	}), "env_extra")
-	if got["A"] != "1" || got["C"] != "3" {
-		t.Fatalf("unexpected: %+v", got)
-	}
-	if _, ok := got["B"]; ok {
-		t.Errorf("non-string value should be dropped")
-	}
-}
-
 func TestTimeoutFromReqClamps(t *testing.T) {
 	d := timeoutFromReq(callRequest(map[string]any{
 		"timeout_seconds": float64(99999),
@@ -350,7 +338,8 @@ func TestTermuxAPIHandlersArgv(t *testing.T) {
 		want    []string
 	}{
 		{"battery", handleBatteryStatus, nil, []string{"stdin:"}},
-		{"location defaults", handleLocation, nil, []string{"stdin:"}},
+		// termux-location's own defaults, made explicit.
+		{"location defaults", handleLocation, nil, []string{"arg:-p", "arg:gps", "arg:-r", "arg:once", "stdin:"}},
 		{"location", handleLocation, map[string]any{"provider": "gps", "request": "last"},
 			[]string{"arg:-p", "arg:gps", "arg:-r", "arg:last", "stdin:"}},
 		{"notification without fields", handleNotification, nil, []string{"stdin:"}},
@@ -499,4 +488,30 @@ func must(res *mcp.CallToolResult, err error) *mcp.CallToolResult {
 		panic(err)
 	}
 	return res
+}
+
+// "updates" never exits, so it is refused instead of always timing out, and
+// so is a provider termux-location does not know.
+func TestLocationRejectsUnsupportedArgs(t *testing.T) {
+	for _, args := range []map[string]any{{"request": "updates"}, {"provider": "satellite"}} {
+		res, err := handleLocation(context.Background(), callRequest(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}
+
+func TestSMSSendRejectsOversizeText(t *testing.T) {
+	res, err := handleSMSSend(context.Background(), callRequest(map[string]any{
+		"number": "+15551234567", "text": strings.Repeat("a", phone.MaxBodyRunes+1),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Error("oversize text was accepted")
+	}
 }

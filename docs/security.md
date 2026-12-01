@@ -32,13 +32,13 @@ Mitigations the codebase currently implements:
 
 | Layer | Mitigation |
 |-------|------------|
-| Auth | Per-server / global API key checked with `crypto/subtle.ConstantTimeCompare`. `mcp-filesystem`, `mcp-termux`, `mcp-media`, `mcp-sqlite`, `mcp-github`, `mcp-sms` and `mcp-automation` refuse to start without one. |
+| Auth | Per-server / global API key, compared as SHA-256 digests with `crypto/subtle.ConstantTimeCompare`, so the comparison time reveals neither the key's content nor its length. `mcp-filesystem`, `mcp-termux`, `mcp-media`, `mcp-sqlite`, `mcp-github`, `mcp-sms`, `mcp-automation` and `mcp-calendar` refuse to start without one. |
 | Transport | Optional TLS via `DROIDMCP_TLS_CERT` / `_KEY`; HSTS sent only when TLS is active. `DROIDMCP_TRANSPORT=stdio` opens no listener at all: only the process that launched the server can talk to it. |
 | Host binding | Listener bound to `127.0.0.1`; every request must also present a loopback `Host` header (or one listed in `DROIDMCP_ALLOWED_HOSTS`), so a DNS-rebinding browser cannot drive the dev-mode servers. A browser's `Origin` header, when present, must pass the same check, as the Streamable HTTP spec requires. |
 | Headers | `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response. |
 | Logging | `slog`-based, with credential redaction in attribute keys (`api_key`, `token`, `password`, …). |
 | `mcp-filesystem` | Requires an explicit `DROIDMCP_ROOT` and an API key. `securePath` rejects absolute paths and `..` traversal, then resolves symlinks and re-checks so a symlink under the root cannot point outside it — including a dangling symlink, whose not-yet-existing target would otherwise be created outside the root by a write. A `DROIDMCP_ROOT` of `/` is refused at startup (filesystem, media and sqlite). `copy_file` compares real locations, so a directory cannot be copied into or over itself through a symlink alias. `delete_file` and `move_file` refuse the root itself. Error messages from filesystem, media and sqlite name paths relative to the root, so they never disclose where it lives on the device. |
-| `mcp-scraper` | Anti-SSRF: rejects RFC1918 / loopback / link-local by default (override with `DROIDMCP_SCRAPER_ALLOW_PRIVATE=1`), validated at the URL, on every redirect, and on the concrete resolved IP the socket dials (closes DNS rebinding). |
+| `mcp-scraper` | Anti-SSRF: rejects RFC1918 / loopback / link-local by default (override with `DROIDMCP_SCRAPER_ALLOW_PRIVATE=1`), validated at the URL, on every redirect, and on the concrete resolved IP the socket dials (closes DNS rebinding). `HTTP_PROXY`/`HTTPS_PROXY` are ignored, so that last check always sees the target. |
 | `mcp-termux` `run_command` | `env_extra` rejects dynamic-linker overrides (`LD_*`, `DYLD_*`) so a caller cannot `LD_PRELOAD` past the command allowlist. |
 | `mcp-network` | Refuses public targets by default (override with `DROIDMCP_NETWORK_ALLOW_PUBLIC=1`). |
 | `mcp-termux` | Mandatory allowlist via `DROIDMCP_TERMUX_ALLOWLIST=cmd1,cmd2,…` — no allow-all default; `*` opts into it explicitly (with a startup warning). `install_pkg` quotes the package name (`pkg install -- <name>`); `termux_sms_send` validates recipients and passes the body on stdin, like `mcp-sms`; `read_env` withholds credential-looking variables. |
@@ -49,6 +49,7 @@ Mitigations the codebase currently implements:
 | `mcp-sms` | Highest-privilege Termux:API server — no dev mode (refuses to start unkeyed), since reading exposes OTP/2FA codes and `send_sms` dispatches a real, billable, irreversible message. `send_sms` recipients are validated against `^\+?[0-9]{3,}$` and passed as a single argv element; the body is delivered on **stdin**, never as an argument, so message content cannot be parsed as an option or reach a shell. `list_sms`/`search_sms` build argv only from a validated `type` enum and integers; search filtering is in-memory. |
 | `mcp-llm-proxy` | The inverse of the scraper's problem: the destination is fixed by the operator (`DROIDMCP_OLLAMA_HOST`) and is never taken from a tool argument, so a calling model cannot redirect its own prompts. The resolved address must be loopback / RFC1918 / link-local / CGNAT or the server refuses to start; sending prompts to a public host takes an explicit `DROIDMCP_LLMPROXY_ALLOW_REMOTE=1`. That policy is enforced three times, since a single startup check is not enough: on the configured address, again on the concrete post-resolution IP at dial time (`net.Dialer.Control`, closing the re-resolution window for a hostname), and by refusing every redirect (Go replays the request body on a 307, so a `Location` header would otherwise forward the prompt verbatim to an unvetted host). The transport also ignores `HTTP_PROXY` so no proxy can divert traffic past those checks, responses are capped at 32 MiB, and no subprocess is ever spawned. Dev mode is allowed: it reads no device data and writes nothing. |
 | `mcp-automation` | Unattended, scheduled command execution, so no dev mode and no allow-all default: it refuses to start without a key and without `DROIDMCP_AUTOMATION_ALLOWLIST`. Scripts run in an embedded shell interpreter (mvdan.cc/sh), not the system `sh`, and every external command — in pipes, `$(…)`, `<(…)`, background jobs, `eval`, sourced files — is checked against the allowlist when it starts; a refusal stops the run. Allowlisted names resolve through the server's `PATH`, not the script's; absolute paths must be listed exactly. Scripts cannot set `LD_*`/`DYLD_*` (inherited values pass unchanged) nor write files through redirections (only `/dev/null`). Runs have a timeout, capped output, and SIGTERM to their process group (then SIGKILL to the command) on timeout, task deletion or shutdown. See [below](#mcp-automation-scheduled-scripts). |
+| `mcp-calendar` | Holds a CalDAV account's password and can create, change and delete its events, so no dev mode. The server address comes only from `DROIDMCP_CALDAV_URL`; tool arguments pick calendars and events on it, and an event id must be a clean path inside one of the account's calendars. Plain `http` is refused outside the local network, credentials are refused inside the URL, and redirects to another host or scheme are not followed. Changes and deletions are conditional on the ETag read (`If-Match`), creations on the event not existing (`If-None-Match: *`). Responses are capped at 32 MiB. See [below](#mcp-calendar-a-caldav-account). |
 
 Known gaps that operators should keep in mind:
 
@@ -76,12 +77,12 @@ Every server enforces the same scheme:
 2. If both are unset, the read-only / low-privilege servers start in
    **dev mode** and log `auth=disabled`. Every request is accepted. Use
    this only on loopback for local development. `mcp-filesystem`,
-   `mcp-termux`, `mcp-media`, `mcp-sqlite`, `mcp-github`, `mcp-sms` and
-   `mcp-automation` are the exceptions: they refuse to start without a
-   key, because they expose command execution (immediate or scheduled),
-   read/write filesystem/database access, a GitHub token that can read
-   private repos and push commits, or SMS send plus OTP/2FA message
-   contents. The rule guards the listener, so it applies to the HTTP
+   `mcp-termux`, `mcp-media`, `mcp-sqlite`, `mcp-github`, `mcp-sms`,
+   `mcp-automation` and `mcp-calendar` are the exceptions: they refuse to
+   start without a key, because they expose command execution (immediate
+   or scheduled), read/write filesystem/database access, a GitHub token
+   that can read private repos and push commits, SMS send plus OTP/2FA
+   message contents, or a calendar account's password. The rule guards the listener, so it applies to the HTTP
    transport only: over stdio (`DROIDMCP_TRANSPORT=stdio`) the server
    reads requests from the process that launched it and nothing else can
    connect, so no key is needed or checked. That launching process already
@@ -259,6 +260,12 @@ shell. Three safeguards exist:
   export DROIDMCP_TERMUX_ALLOWLIST="ls,cat,grep,git,go"
   ```
 
+  Entries are command names or absolute paths. A name also allows the
+  absolute path it resolves to in the server's `PATH`, but not another
+  file with the same name, so a caller cannot plant a binary called `ls`
+  somewhere and run it through the `ls` entry. Relative paths are refused
+  both in the list and in calls.
+
   Allowing every program takes an explicit `DROIDMCP_TERMUX_ALLOWLIST=*`,
   which logs a warning at startup. The fixed-command tools (`install_pkg`,
   `list_pkgs` and the wrappers `termux-battery-status`,
@@ -339,7 +346,9 @@ created it. The server is therefore stricter by construction.
   gets SIGKILL. A grandchild that ignores SIGTERM and leaves the group can
   survive; the same is true of `mcp-termux`.
 - **The store is a persistence point.** Tasks live in
-  `DROIDMCP_AUTOMATION_DB` (mode `0600`, directory `0700`). Anyone who
+  `DROIDMCP_AUTOMATION_DB` (mode `0600`, directory `0700`), and each
+  task's run history in its own file under the `-history` directory
+  beside it (same modes). Anyone who
   can write that file can add tasks, though the allowlist still applies
   when they run. A corrupt file stops the server instead of being
   silently replaced. `env_extra` values are stored there in plain text
@@ -358,6 +367,38 @@ What this does not protect against:
 - **Shell compatibility.** The interpreter follows POSIX and bash
   syntax, not every quirk of Termux's `dash`. Test a task with
   `run_task` before relying on its schedule.
+
+## `mcp-calendar`: a CalDAV account
+
+`mcp-calendar` acts with the full rights of the CalDAV account in
+`DROIDMCP_CALDAV_USERNAME` / `DROIDMCP_CALDAV_PASSWORD`: whoever can call
+its tools can read every event and create, change or delete them, and
+the phone picks those changes up at its next sync.
+
+- **Use an app password.** Nextcloud, iCloud and Fastmail issue
+  passwords for a single client, which can be revoked without touching
+  the account's real one. The server never logs it, but it sits in the
+  environment of the process, so keep the launch script
+  (`~/.termux/boot/…`) private.
+- **The destination is fixed.** Only `DROIDMCP_CALDAV_URL` decides the
+  host. It must not carry credentials, must use `https` unless the host
+  is loopback, on the local network or a CGNAT/Tailscale address, and a redirect to another scheme
+  or host is refused rather than followed — the client re-sends the
+  password on each request. Event ids from tool calls are checked to be
+  clean paths inside one of the account's calendars before they are sent.
+- **Conditional writes.** `update_event` and `delete_event` act only if
+  the event still has the ETag it had when read, and `create_event` only
+  if nothing exists at the new event's path, so a concurrent change on
+  the phone is never silently overwritten.
+- **Bounded work.** Each call has a timeout (max 120 s), responses are
+  capped at 32 MiB, and a recurring event is expanded at most 100,000
+  steps per call.
+
+What it does not protect against: a calling model that is allowed to
+call `delete_event` can delete events. Switch the write tools off with
+`DROIDMCP_CALENDAR_DISABLED_TOOLS=create_event,update_event,delete_event`
+for a read-only deployment, or cap them with
+`DROIDMCP_CALENDAR_RATE_LIMITS`.
 
 ## Scraper and network defaults
 
@@ -469,6 +510,8 @@ Before exposing any DroidMCP server beyond `localhost`:
       or lowered.
 - [ ] `DROIDMCP_SCRAPER_ALLOW_PRIVATE` / `_NETWORK_ALLOW_PUBLIC`
       left unset unless you understand the implications.
+- [ ] `mcp-calendar` given an app password, not the account's own, and
+      its write tools disabled if the agent only needs to read.
 - [ ] `GET /healthz` returns 200 from outside (e.g. a smoke check
       from your supervisor).
 - [ ] Binary verified against the published `SHA256SUMS`, and the
@@ -479,7 +522,7 @@ In dev mode (loopback only, no key, plain HTTP) the scraper, network
 and clipboard servers are fine for experimentation — just understand
 the moment you bind to a non-loopback interface, you owe yourself the
 items above. `mcp-termux`, `mcp-filesystem`, `mcp-media`, `mcp-sqlite`,
-`mcp-github`, `mcp-sms` and `mcp-automation` have no dev mode: they require a
-key (filesystem/media/sqlite also require `DROIDMCP_ROOT`, and automation its
-allowlist) even on loopback.
+`mcp-github`, `mcp-sms`, `mcp-automation` and `mcp-calendar` have no dev mode:
+they require a key (filesystem/media/sqlite also require `DROIDMCP_ROOT`,
+automation its allowlist and calendar a CalDAV account) even on loopback.
 `mcp-sms` especially: it can send real messages and read OTP/2FA codes.

@@ -8,7 +8,7 @@ import (
 )
 
 // schedule says when a task fires: a five-field cron expression evaluated in
-// the server's time zone, or a fixed interval. Cron is parsed here instead of
+// the server's time zone, or a constant interval. Cron is parsed here instead of
 // pulled in as a dependency: the grammar is small, and computing the next fire
 // time is the only operation the scheduler needs.
 type schedule struct {
@@ -39,9 +39,10 @@ func parseSchedule(cronExpr string, every time.Duration, loc *time.Location) (sc
 }
 
 // next returns the first fire time strictly after now. prev is the previous
-// fire time of an interval schedule: fire times stay on prev + k*every, so a
-// restart or a late tick does not shift the phase of the task. The zero time
-// means the schedule never fires (e.g. cron "0 0 30 2 *").
+// fire time of an interval schedule: fire times stay on the grid prev + k*every,
+// so a restart or a late tick does not drift the task (one created at 10:17
+// with a one-hour interval keeps firing at :17). The zero time means the
+// schedule never fires (e.g. cron "0 0 30 2 *").
 func (s schedule) next(now, prev time.Time) time.Time {
 	if s.cron != nil {
 		return s.cron.next(now, s.loc)

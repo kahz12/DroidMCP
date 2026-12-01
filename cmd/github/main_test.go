@@ -380,3 +380,20 @@ func TestNotFound(t *testing.T) {
 		})
 	}
 }
+
+// A missing date is left out of the JSON rather than sent as year 1.
+func TestMissingDatesAreOmitted(t *testing.T) {
+	for name, v := range map[string]any{
+		"repo":   repoSummaryFrom(&github.Repository{Name: github.String("r")}),
+		"commit": commitSummaryFrom(&github.RepositoryCommit{SHA: github.String("abc")}),
+		"pr":     prSummaryFrom(&github.PullRequest{Number: github.Int(1)}),
+	} {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "0001-01-01") {
+			t.Errorf("%s: %s", name, data)
+		}
+	}
+}

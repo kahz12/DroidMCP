@@ -1,6 +1,7 @@
 package termuxapi
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,34 @@ func TestFailureIgnoresResults(t *testing.T) {
 	} {
 		if msg, ok := Failure("termux-x", stdout); ok {
 			t.Errorf("%q wrongly recognised as an error document: %q", stdout, msg)
+		}
+	}
+}
+
+func TestEnsure(t *testing.T) {
+	found := func(name string) (string, error) {
+		if name == "termux-battery-status" {
+			return "/usr/bin/" + name, nil
+		}
+		return "", errors.New("not found")
+	}
+	if err := Ensure(found, "termux-battery-status"); err != nil {
+		t.Fatalf("installed wrapper reported missing: %v", err)
+	}
+	err := Ensure(found, "termux-battery-status", "termux-sms-list")
+	if err == nil || !strings.Contains(err.Error(), "termux-sms-list") || !strings.Contains(err.Error(), MissingHint) {
+		t.Fatalf("got %v, want the missing wrapper named with the hint", err)
+	}
+}
+
+func TestLocationArgs(t *testing.T) {
+	args, err := LocationArgs("GPS", "last")
+	if err != nil || strings.Join(args, " ") != "-p gps -r last" {
+		t.Fatalf("got %v, %v", args, err)
+	}
+	for _, c := range [][2]string{{"satellite", "once"}, {"gps", "updates"}, {"", "once"}} {
+		if _, err := LocationArgs(c[0], c[1]); err == nil {
+			t.Errorf("accepted provider %q request %q", c[0], c[1])
 		}
 	}
 }

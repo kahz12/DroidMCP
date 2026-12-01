@@ -1,6 +1,6 @@
 // Command network provides an MCP server for local network discovery.
-// Every tool returns JSON. Targets are restricted to private ranges (RFC1918
-// + link-local + loopback + IPv6 ULA) by default; set
+// Every tool returns JSON. Targets are restricted to private ranges (RFC1918,
+// loopback, link-local, IPv6 ULA and CGNAT; see isPrivateIP) by default; set
 // DROIDMCP_NETWORK_ALLOW_PUBLIC=1 to opt in to public targets.
 package main
 
@@ -21,6 +21,7 @@ import (
 	"github.com/kahz12/droidmcp/internal/config"
 	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/logger"
+	"github.com/kahz12/droidmcp/internal/proc"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -137,31 +138,34 @@ func handleScanNetwork(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		Hosts:  hosts,
 	}
 	if scanErr != nil {
-		// Cap-warning is informational; ctx errors are fatal.
-		if errors.Is(scanErr, context.DeadlineExceeded) || errors.Is(scanErr, context.Canceled) {
-			res.Note = scanErr.Error()
-		} else {
-			res.Capped = true
-			res.Note = scanErr.Error()
-		}
+		// A partial scan still returns what it found; the note says why it
+		// is partial.
+		res.Capped = errors.Is(scanErr, errSubnetCapped)
+		res.Note = scanErr.Error()
 	}
 	if assumed {
 		res.Note = strings.TrimSuffix(assumedSubnetNote+"; "+res.Note, "; ")
 	}
-	return jsonResult(res)
+	return core.JSONResult(res)
 }
 
-// portCheck is the per-port entry in checkPortsResult.
+// portCheck is the per-port entry in checkPortsResult. Unchecked marks a port
+// the timeout ran out on before it could be probed: its state is unknown,
+// which is not the same as closed.
 type portCheck struct {
-	Port int  `json:"port"`
-	Open bool `json:"open"`
+	Port      int  `json:"port"`
+	Open      bool `json:"open"`
+	Unchecked bool `json:"unchecked,omitempty"`
 }
 
 type checkPortsResult struct {
 	Host     string      `json:"host"`
 	Resolved []string    `json:"resolved,omitempty"`
 	Ports    []portCheck `json:"ports"`
+	Note     string      `json:"note,omitempty"`
 }
+
+const uncheckedPortsNote = "the timeout ran out before every port was probed; ports marked unchecked are unknown, not closed (raise timeout_seconds or check fewer ports)"
 
 const defaultCheckPorts = "21,22,23,25,53,80,110,135,139,143,443,445,993,995,1723,3306,3389,5900,8080"
 
@@ -190,37 +194,42 @@ func handleCheckPorts(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	type portResult struct {
-		Port int
-		Open bool
-	}
-	results := make([]portResult, len(ports))
+	out := checkPortsResult{Host: host, Ports: make([]portCheck, len(ports))}
 	var wg sync.WaitGroup
 	dialer := &net.Dialer{Timeout: 500 * time.Millisecond}
 	sem := make(chan struct{}, 64)
 	for i, p := range ports {
+		out.Ports[i] = portCheck{Port: p, Unchecked: true}
+		select {
+		case sem <- struct{}{}:
+		case <-cctx.Done():
+			continue
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(i, p int) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			conn, err := dialer.DialContext(cctx, "tcp", net.JoinHostPort(dialHost, strconv.Itoa(p)))
-			results[i] = portResult{Port: p, Open: err == nil}
 			if conn != nil {
 				conn.Close()
 			}
+			// A dial that failed because the call's deadline passed says
+			// nothing about the port.
+			out.Ports[i] = portCheck{Port: p, Open: err == nil, Unchecked: err != nil && cctx.Err() != nil}
 		}(i, p)
 	}
 	wg.Wait()
 
-	out := checkPortsResult{Host: host, Ports: make([]portCheck, len(results))}
 	for _, ip := range resolved {
 		out.Resolved = append(out.Resolved, ip.String())
 	}
-	for i, r := range results {
-		out.Ports[i] = portCheck(r)
+	for _, pc := range out.Ports {
+		if pc.Unchecked {
+			out.Note = uncheckedPortsNote
+			break
+		}
 	}
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 type nslookupResult struct {
@@ -242,7 +251,7 @@ func handleNSLookup(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 		out.Addrs = append(out.Addrs, ip.IP.String())
 	}
 	sort.Strings(out.Addrs)
-	return jsonResult(out)
+	return core.JSONResult(out)
 }
 
 type reverseDNSResult struct {
@@ -267,7 +276,7 @@ func handleReverseDNS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 		names[i] = strings.TrimSuffix(n, ".")
 	}
 	sort.Strings(names)
-	return jsonResult(reverseDNSResult{IP: ip.String(), Names: names})
+	return core.JSONResult(reverseDNSResult{IP: ip.String(), Names: names})
 }
 
 type tracerouteResult struct {
@@ -294,8 +303,6 @@ func handleTraceroute(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 		maxHops = 30
 	}
 	timeout := durationFromReq(req, 30*time.Second, 120*time.Second)
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	// Trace the validated IP rather than letting the external tool re-resolve
 	// the hostname, which would bypass the private-target policy via DNS
@@ -304,21 +311,30 @@ func handleTraceroute(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	cmd := exec.CommandContext(cctx, tool, args...)
-	out, runErr := cmd.CombinedOutput()
-	res := tracerouteResult{Host: host, Tool: tool, Raw: string(out)}
-	if runErr != nil {
-		// Surface stderr (already in CombinedOutput) plus the wrapper error.
+	run := proc.Run(ctx, proc.Options{Name: tool, Args: args, Timeout: timeout, MaxBytes: tracerouteOutputBytes})
+	res := tracerouteResult{Host: host, Tool: tool, Raw: run.Stdout + run.Stderr}
+	if run.Failed() {
 		res.Raw = strings.TrimSpace(res.Raw)
 		if res.Raw != "" {
 			res.Raw += "\n"
 		}
-		res.Raw += runErr.Error()
+		switch {
+		case run.TimedOut:
+			res.Raw += fmt.Sprintf("timed out after %s", timeout)
+		case run.Cancelled:
+			res.Raw += "cancelled"
+		default:
+			res.Raw += fmt.Sprintf("exit status %d", run.ExitCode)
+		}
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
-	return jsonResult(res)
+	return core.JSONResult(res)
 }
+
+// tracerouteOutputBytes caps what traceroute output is kept; 64 hops of
+// tracepath fit in a few KiB.
+const tracerouteOutputBytes = 256 << 10
 
 // chooseTracerouteTool prefers `tracepath` (no root) on Termux/Android,
 // falling back to `traceroute -n` otherwise. Nothing here needs root, so ICMP
@@ -335,7 +351,7 @@ func chooseTracerouteTool(host string, maxHops int) (string, []string, error) {
 }
 
 func handleNetworkInfo(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return jsonResult(gatherNetworkInfo(ctx))
+	return core.JSONResult(gatherNetworkInfo(ctx))
 }
 
 type listDevicesResult struct {
@@ -346,10 +362,10 @@ type listDevicesResult struct {
 
 func handleListDevices(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	if devices == nil {
-		return jsonResult(listDevicesResult{Devices: []deviceRecord{}, Note: "device inventory unavailable"})
+		return core.JSONResult(listDevicesResult{Devices: []deviceRecord{}, Note: "device inventory unavailable"})
 	}
 	list := devices.list()
-	return jsonResult(listDevicesResult{Count: len(list), Devices: list})
+	return core.JSONResult(listDevicesResult{Count: len(list), Devices: list})
 }
 
 func handleGetDeviceInfo(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -364,7 +380,7 @@ func handleGetDeviceInfo(_ context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	if !ok {
 		return mcp.NewToolResultError(fmt.Sprintf("no known device matching %q; run scan_network first", id)), nil
 	}
-	return jsonResult(rec)
+	return core.JSONResult(rec)
 }
 
 // parsePorts turns a comma-separated list of port numbers into a sorted
@@ -399,12 +415,4 @@ func parsePorts(raw string) ([]int, error) {
 // allowed range, defaulting to def when absent or non-positive.
 func durationFromReq(req mcp.CallToolRequest, def, max time.Duration) time.Duration {
 	return core.TimeoutArg(req, def, max)
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
 }

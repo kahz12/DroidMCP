@@ -114,7 +114,11 @@ func newSafeTransport() *http.Transport {
 		Control: safeDialControl,
 	}
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		// Deliberately no proxy, whatever HTTP_PROXY says. Through a proxy the
+		// socket goes to the proxy, not the target: safeDialControl would
+		// check the proxy's address (refusing a local one outright) and the
+		// proxy would reach the target with no rebinding check at all.
+		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,

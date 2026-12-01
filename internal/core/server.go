@@ -1,10 +1,16 @@
-// Package core provides the base MCP server implementation.
-// It abstracts the mark3labs/mcp-go server logic for DroidMCP services.
+// Package core is the server every DroidMCP binary is built on. It wraps the
+// mark3labs/mcp-go server with what all of them share: the transports
+// (Streamable HTTP and legacy SSE on one loopback listener, or stdio), API-key
+// auth, Host/Origin checks against DNS rebinding, /healthz, optional TLS, the
+// per-tool rate limits, the tools an operator switches off, and the
+// root-relative error messages of the servers that work under DROIDMCP_ROOT.
+// Each cmd/<server> loads its config, checks its own requirements (keys,
+// allowlists, DROIDMCP_ROOT), registers its tools and calls Serve.
 package core
 
 import (
-	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -396,15 +402,19 @@ func authMiddleware(apiKey string, next http.Handler) http.Handler {
 	if apiKey == "" {
 		return next
 	}
-	expected := []byte(apiKey)
+	expected := sha256.Sum256([]byte(apiKey))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		presented := r.Header.Get(authHeader)
 		if presented == "" {
 			rejectAuth(w, r, "missing key")
 			return
 		}
-		// Constant-time compare to avoid leaking key length/content via timing.
-		if subtle.ConstantTimeCompare([]byte(presented), expected) != 1 {
+		// Compare digests, not the keys: ConstantTimeCompare returns at once
+		// when the lengths differ, which would tell a caller the key's length.
+		// The digests are always 32 bytes, so the comparison time depends on
+		// neither the key's length nor its content.
+		got := sha256.Sum256([]byte(presented))
+		if subtle.ConstantTimeCompare(got[:], expected[:]) != 1 {
 			rejectAuth(w, r, "invalid key")
 			return
 		}
@@ -422,14 +432,13 @@ func rejectAuth(w http.ResponseWriter, r *http.Request, reason string) {
 }
 
 // statusRecorder wraps http.ResponseWriter so requestLogger can read back the
-// final status code and signal whether the connection was hijacked (SSE
-// streams). It also forwards Flush/Hijack so the SSE server can still keep
-// long-lived connections open.
+// final status code. It forwards Flush, which both MCP transports need to
+// stream, and Unwrap, through which http.ResponseController reaches the
+// connection (mcp-go sets write deadlines that way).
 type statusRecorder struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
-	hijacked    bool
 }
 
 func (r *statusRecorder) WriteHeader(code int) {
@@ -448,13 +457,9 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	h, ok := r.ResponseWriter.(http.Hijacker)
-	if !ok {
-		return nil, nil, http.ErrNotSupported
-	}
-	r.hijacked = true
-	return h.Hijack()
+// Unwrap returns the wrapped writer, for http.ResponseController.
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func (r *statusRecorder) Flush() {
@@ -463,10 +468,10 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
-// requestLogger logs one line per request after the handler returns. For SSE
-// streams (Hijack used) the latency reflects the full stream lifetime and the
-// log line is deferred until the connection closes — this is the cleanest
-// signal we can give an operator without spamming a line per chunk. The
+// requestLogger logs one line per request after the handler returns. For a
+// streaming response (the legacy /sse stream, a Streamable HTTP GET) that is
+// when the stream closes, so the latency is the stream's lifetime — the
+// cleanest signal we can give an operator without a line per event. The
 // X-DroidMCP-Key header is never read here, so the API key cannot leak.
 func requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -479,7 +484,6 @@ func requestLogger(next http.Handler) http.Handler {
 			"status", rec.status,
 			"latency_ms", time.Since(start).Milliseconds(),
 			"remote", r.RemoteAddr,
-			"hijacked", rec.hijacked,
 		)
 	})
 }

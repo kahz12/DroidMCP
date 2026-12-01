@@ -36,6 +36,7 @@ Claude Code / Gemini CLI
 | Scraping         | `net/http` + `PuerkitoBio/goquery`           |
 | SQLite           | `modernc.org/sqlite`                         |
 | Task scripts     | `mvdan.cc/sh` (embedded shell interpreter)   |
+| CalDAV           | `emersion/go-webdav` + `emersion/go-ical`    |
 | Config           | `spf13/viper` (environment variables only)   |
 | Build target     | `GOOS=android GOARCH=arm64`                  |
 | Structure        | Monorepo                                     |
@@ -49,15 +50,17 @@ DroidMCP/
 ├── cmd/                  one MCP server per directory, each a main package:
 │                         filesystem, github, scraper, termux, network,
 │                         clipboard, media, sqlite, sensors, notifications,
-│                         contacts, sms, llmproxy, automation
+│                         contacts, sms, llmproxy, automation, calendar
 ├── internal/
 │   ├── core/             shared server: transports, auth, Host/Origin guard, /healthz
 │   ├── config/           DROIDMCP_* settings, per-server default ports
 │   ├── logger/           slog with credential redaction
 │   ├── pathsec/          containment of paths in DROIDMCP_ROOT
-│   ├── phone/            SMS recipient validation
+│   ├── proc/             running external programs (timeouts, capped output)
+│   ├── phone/            SMS recipient and message rules
 │   ├── dnsconf/          DNS via Termux's resolv.conf where Android has none
-│   ├── termuxapi/        Termux:API error documents reported as tool errors
+│   ├── localtz/          the time zone Android is set to
+│   ├── termuxapi/        Termux:API wrappers: missing package, error documents
 │   └── buildinfo/        version stamped at build time
 ├── scripts/
 │   └── build-arm64.sh
@@ -88,7 +91,7 @@ DroidMCP/
 ### Shared Core `internal/`
 - [x] `internal/core/server.go` — Reusable MCP base server with HTTP/SSE
 - [x] Streamable HTTP transport at `/mcp` (current MCP spec) alongside the legacy SSE endpoints, plus `DROIDMCP_TRANSPORT=stdio` for clients running on the device
-- [x] Per-server default ports (`3000`–`3013`) and `DROIDMCP_<SERVER>_DISABLED_TOOLS` to switch off individual tools on any server
+- [x] Per-server default ports (`3000`–`3014`) and `DROIDMCP_<SERVER>_DISABLED_TOOLS` to switch off individual tools on any server
 - [x] `DROIDMCP_<SERVER>_RATE_LIMITS`: sliding-window caps on tool calls, per tool or per server, on every transport; SMS sending capped at 10/h by default
 - [x] `internal/logger/logger.go` — Shared structured logger
 - [x] `internal/config/config.go` — Environment variable config loader
@@ -315,15 +318,17 @@ DroidMCP/
 
 ---
 
-### PHASE 10 — mcp-calendar
+### PHASE 10 — mcp-calendar [DONE]
 > **Goal:** Calendar integration for scheduling and event management
-> **Blocked:** Termux:API has no calendar commands (there is no
-> `termux-calendar-list`), so this phase needs another backend before it
-> can start.
+> Termux:API has no calendar commands and Android's calendar provider is out
+> of an app's reach without root, so the backend is CalDAV: the server works
+> on the account the phone's calendar syncs with (DAVx⁵ or the provider's app),
+> and changes reach the phone at its next sync.
 
 #### MCP Tools
 | Tool                | Description                                  |
 |---------------------|----------------------------------------------|
+| `list_calendars`    | List the account's calendars                 |
 | `list_events`       | List upcoming events                         |
 | `create_event`      | Create a new calendar event                  |
 | `update_event`      | Modify an existing event                     |
@@ -331,13 +336,15 @@ DroidMCP/
 | `check_availability`| Check free/busy time slots                   |
 
 #### Tasks
-- [ ] Find a backend that can read and write calendar events (Termux:API has none)
-- [ ] Read events with a date range filter
-- [ ] Implement `create_event` with title, start/end time, and optional description
-- [ ] Implement `update_event` by event ID using Termux calendar API
-- [ ] Implement `delete_event` with confirmation of successful removal
-- [ ] Implement `check_availability` by scanning event slots for free/busy windows
-- [ ] Integration into build pipeline (Makefile/scripts)
+- [x] Backend: CalDAV (RFC 4791) through `emersion/go-webdav` and `go-ical`, configured with `DROIDMCP_CALDAV_URL` / `_USERNAME` / `_PASSWORD`; calendars discovered from the principal, or the URL used as the calendar home or a calendar itself. Works with Nextcloud, Radicale, Baïkal, iCloud and Fastmail; Google is out (its CalDAV needs OAuth)
+- [x] Read events with a date range filter: a calendar-query per calendar, recurring events expanded on the device (`RRULE`, `RDATE`, comma-separated `EXDATE`, `RECURRENCE-ID` overrides) so the result does not depend on the server's expand support; IANA, prefixed and common Windows `TZID`s understood; text filter and result cap
+- [x] Implement `create_event` with title, start/end time (or a duration, or an all-day date range), and optional description and location; written in UTC, never over an existing event (`If-None-Match: *`)
+- [x] Implement `update_event` by event ID (the event's path, checked to lie inside one of the account's calendars), changing only the given fields, keeping the event's length and zone, bumping `SEQUENCE`, and conditional on the ETag read (`If-Match`) so a change made on the phone is not overwritten
+- [x] Implement `delete_event` with confirmation of successful removal: conditional on the ETag, then read back until the server answers 404
+- [x] Implement `check_availability` by scanning event slots for free/busy windows: merged busy blocks with their events, free slots of a minimum length, optional daily working hours on the wall clock; cancelled and transparent events (and all-day ones unless marked busy) do not block time
+- [x] No dev mode; `https` required outside the local network, no credentials in the URL, no redirects to another host, 32 MiB response cap; time zone from `DROIDMCP_CALENDAR_TZ`, `TZ` or Android's own (shared with automation in `internal/localtz`)
+- [x] Integration into build pipeline (Makefile / `scripts/build-arm64.sh` / release workflow), port `3014`
+- [x] Documentation: server tables in both READMEs, a full `### mcp-calendar` section in `docs/usage.md` + `docs/usage.es.md`, and a threat-model section in `docs/security.md`
 
 ---
 

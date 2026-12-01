@@ -50,8 +50,8 @@ func TestLRUCacheExpiresAtExactTTL(t *testing.T) {
 	if _, ok := c.Get("a"); ok {
 		t.Fatal("entry still served at the exact TTL instant")
 	}
-	if c.Len() != 0 || c.bytes != 0 {
-		t.Fatalf("expired entry not released: entries=%d bytes=%d", c.Len(), c.bytes)
+	if c.ll.Len() != 0 || c.bytes != 0 {
+		t.Fatalf("expired entry not released: entries=%d bytes=%d", c.ll.Len(), c.bytes)
 	}
 }
 
@@ -62,8 +62,8 @@ func TestLRUCacheUpdate(t *testing.T) {
 	if v, _ := c.Get("a"); string(v.Body) != "A2" {
 		t.Fatalf("expected updated value, got %s", v.Body)
 	}
-	if c.Len() != 1 {
-		t.Fatalf("expected len 1 after update, got %d", c.Len())
+	if c.ll.Len() != 1 {
+		t.Fatalf("expected len 1 after update, got %d", c.ll.Len())
 	}
 }
 
@@ -77,8 +77,8 @@ func TestLRUCacheBodyBudget(t *testing.T) {
 	}
 	c.Set("b", &cachedResponse{Body: []byte("1")})
 	c.Set("c", &cachedResponse{Body: []byte("2345")})
-	if c.Len() != 2 || c.bytes != 5 {
-		t.Fatalf("incorrect replacement accounting: entries=%d bytes=%d", c.Len(), c.bytes)
+	if c.ll.Len() != 2 || c.bytes != 5 {
+		t.Fatalf("incorrect replacement accounting: entries=%d bytes=%d", c.ll.Len(), c.bytes)
 	}
 	c.Set("c", &cachedResponse{Body: []byte("123456")})
 	if _, ok := c.Get("c"); ok {

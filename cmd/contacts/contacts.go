@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/termuxapi"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -29,11 +30,8 @@ func fetchContacts(ctx context.Context, req mcp.CallToolRequest) ([]contact, *mc
 	if err := ensureBinaries(binContactList); err != nil {
 		return nil, mcp.NewToolResultError(err.Error())
 	}
-	res, err := runCmd(ctx, binContactList, nil, reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return nil, mcp.NewToolResultError(err.Error())
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runCmd(ctx, binContactList, nil, reqTimeout(req, defaultExecTimeout))
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return nil, mcp.NewToolResultError(string(body))
 	}
@@ -84,7 +82,7 @@ func handleSearchContacts(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if len(matched) > limit {
 		matched = matched[:limit]
 	}
-	return jsonResult(searchResult{Count: len(matched), Contacts: matched})
+	return core.JSONResult(searchResult{Count: len(matched), Contacts: matched})
 }
 
 type getResult struct {
@@ -120,7 +118,7 @@ func handleGetContact(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	if matched == nil {
 		matched = []contact{}
 	}
-	return jsonResult(getResult{Found: len(matched) > 0, Count: len(matched), Contacts: matched})
+	return core.JSONResult(getResult{Found: len(matched) > 0, Count: len(matched), Contacts: matched})
 }
 
 type groupsResult struct {
@@ -130,7 +128,7 @@ type groupsResult struct {
 }
 
 func handleListGroups(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return jsonResult(groupsResult{
+	return core.JSONResult(groupsResult{
 		Supported: false,
 		Groups:    []string{},
 		Note:      "Termux:API exposes no contact-groups endpoint, so grouping is not available. Use search_contacts or export_contacts instead.",
@@ -170,9 +168,9 @@ func handleExportContacts(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	}
 
 	if format == "vcard" {
-		return jsonResult(exportVCardResult{Format: "vcard", Count: len(contacts), VCard: buildVCard(contacts)})
+		return core.JSONResult(exportVCardResult{Format: "vcard", Count: len(contacts), VCard: buildVCard(contacts)})
 	}
-	return jsonResult(exportJSONResult{Format: "json", Count: len(contacts), Contacts: contacts})
+	return core.JSONResult(exportJSONResult{Format: "json", Count: len(contacts), Contacts: contacts})
 }
 
 // filterContacts keeps contacts whose name contains the query (case-insensitive)
@@ -253,12 +251,4 @@ func vcardEscape(s string) string {
 		"\n", `\n`,
 	)
 	return r.Replace(s)
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
 }

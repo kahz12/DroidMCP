@@ -134,9 +134,3 @@ func (c *lruCache) Set(key string, val *cachedResponse) {
 		c.removeElement(oldest)
 	}
 }
-
-func (c *lruCache) Len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.ll.Len()
-}

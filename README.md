@@ -42,9 +42,9 @@ hands on an Android device. No Node.js, no Python, no runtime to install.
        │            notifications             │
        ├────────────┬────────────┬────────────┤
        │  contacts  │    sms     │ llm-proxy  │
-       ├────────────┴────────────┴────────────┤
-       │              automation              │
-       └──────────────────────────────────────┘
+       ├────────────┴──────┬─────┴────────────┤
+       │     automation    │     calendar     │
+       └───────────────────┴──────────────────┘
 ```
 
 ## See it running
@@ -79,6 +79,7 @@ loopback, SQL `ATTACH` and a permission Termux:API was not granted.
 | `mcp-sms` | `3011` | Read SMS (OTP/2FA) and send real messages | `termux-api` + key |
 | `mcp-llm-proxy` | `3012` | On-device LLMs through a local Ollama daemon | `ollama` |
 | `mcp-automation` | `3013` | Scheduled shell scripts (cron or interval) under a mandatory allowlist | allowlist + key |
+| `mcp-calendar` | `3014` | Calendar events on a CalDAV account (Nextcloud, iCloud, Fastmail…) | CalDAV account + key |
 
 Expand a server for its tool list; the full per-tool reference, with arguments and
 examples, lives in the [usage guide](docs/usage.md).
@@ -250,7 +251,9 @@ unavailable on some devices.
 Requires the `termux-api` package and the Termux:API Android app. `send` and
 `dismiss` have visible side effects but touch no files; running with a key is
 recommended. `list_notifications` needs Notification Access granted to
-Termux:API; without it the call may time out with an error that says so. `get_dnd_status` reads the Android settings provider (Termux:API has
+Termux:API; without it the call may time out with an error that says so. If
+Android refuses that access as a restricted setting (Termux:API installed from
+an APK), allow restricted settings from its app-info ⋮ menu first. `get_dnd_status` reads the Android settings provider (Termux:API has
 no DND getter) and may be unavailable on some devices.
 
 | Tool | Description |
@@ -347,6 +350,32 @@ Android's own time zone.
 | `run_task` | Run a task now and return its output |
 | `delete_task` | Remove a task, stopping it if it is running |
 | `task_history` | The newest 20 runs of a task with their output |
+
+<details>
+<summary><b>mcp-calendar</b> — events on your CalDAV calendar, synced with the phone</summary>
+<br>
+
+Termux:API has no calendar commands, so this server talks CalDAV to the account
+the phone's calendar syncs with (Nextcloud, Radicale, Baïkal, iCloud, Fastmail…,
+through DAVx⁵ or the provider's app): an event created here shows up on the
+phone at its next sync. The address comes from `DROIDMCP_CALDAV_URL` and the
+credentials (an app password) from `DROIDMCP_CALDAV_USERNAME` and
+`DROIDMCP_CALDAV_PASSWORD`, never from tool arguments; plain `http` is refused
+outside the local network and redirects to another host are not followed.
+Recurring events are expanded on the device, with their exceptions, so the
+result does not depend on the server. Times are shown in
+`DROIDMCP_CALENDAR_TZ`, `TZ`, or Android's own time zone. No dev mode: it holds
+the account's password, so it refuses to start without a key. Google Calendar
+is not supported (its CalDAV requires OAuth).
+
+| Tool | Description |
+|------|-------------|
+| `list_calendars` | The account's calendars, which are read-only, and the default |
+| `list_events` | Events in a range, recurring ones expanded, with an optional text filter |
+| `create_event` | Timed or all-day event, never overwriting an existing one |
+| `update_event` | Change title, times, notes or location; refuses if changed elsewhere meanwhile |
+| `delete_event` | Delete an event (or series) and read it back to confirm |
+| `check_availability` | Busy blocks and free slots, optionally within working hours |
 
 </details>
 
@@ -458,7 +487,7 @@ The full threat model and production checklist live in
 [`docs/security.md`](docs/security.md). The short version:
 
 - **No dev mode for sensitive servers.** `filesystem`, `termux`, `media`,
-  `sqlite`, `github`, `sms`, and `automation` refuse to listen without an
+  `sqlite`, `github`, `sms`, `automation`, and `calendar` refuse to listen without an
   explicit key, and `filesystem`, `media`, and `sqlite` also require
   `DROIDMCP_ROOT` — so an unconfigured server can never act on `/` or run
   unauthenticated. Over stdio there is no listener, so no key is needed.
@@ -482,11 +511,13 @@ The full threat model and production checklist live in
 ```
 cmd/<server>/       one main package per server (filesystem, github, scraper,
                     termux, network, clipboard, media, sqlite, sensors,
-                    notifications, contacts, sms, llmproxy, automation)
+                    notifications, contacts, sms, llmproxy, automation,
+                    calendar)
 internal/           core — shared server (Streamable HTTP · SSE · stdio) ·
                     config · logger · pathsec (root containment) ·
-                    phone (SMS recipients) · dnsconf (DNS on Android) ·
-                    termuxapi (Termux:API error reports) · buildinfo
+                    proc (running external programs) · phone (SMS rules) ·
+                    dnsconf (DNS on Android) · localtz (Android time zone) ·
+                    termuxapi (Termux:API wrappers) · buildinfo
 docs/               usage guide (EN/ES) · security · Termux setup
 scripts/            reproducible ARM64 cross-build
 ```

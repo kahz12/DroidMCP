@@ -8,13 +8,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/termuxapi"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // runJSONTool executes a Termux:API command whose stdout is a JSON document and
 // passes that document through verbatim. A failed run (non-zero exit, timeout,
-// cancellation) returns the full sensorResult as an error so stderr reaches the
+// cancellation) returns the full run result as an error so stderr reaches the
 // caller, and so does a Termux:API error document (a missing permission, or
 // termux-location's {"API_ERROR": …}), which the wrappers print with exit 0; a
 // run whose stdout is not valid JSON is wrapped as {"raw": …} so the tool
@@ -23,56 +24,27 @@ func runJSONTool(ctx context.Context, req mcp.CallToolRequest, name string, args
 	if err := ensureBinaries(name); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runSensorCmd(ctx, name, args, reqTimeout(req, defTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runSensorCmd(ctx, name, args, reqTimeout(req, defTimeout))
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
 	if msg, failed := termuxapi.Failure(name, res.Stdout); failed {
 		return mcp.NewToolResultError(msg), nil
 	}
-	return jsonPassthrough(res.Stdout)
-}
-
-// jsonPassthrough returns stdout as-is when it already is a JSON document, and
-// wraps it as {"raw": …} otherwise.
-func jsonPassthrough(stdout string) (*mcp.CallToolResult, error) {
-	s := strings.TrimSpace(stdout)
-	if s != "" && json.Valid([]byte(s)) {
-		return mcp.NewToolResultText(s), nil
-	}
-	body, err := json.Marshal(map[string]string{"raw": s})
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
+	return core.RawJSONResult(res.Stdout)
 }
 
 func handleGetBattery(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return runJSONTool(ctx, req, binBattery, nil, defaultExecTimeout)
 }
 
-// Valid values for get_location's provider and request arguments. "updates"
-// is deliberately absent: it streams fixes forever, which does not fit a
-// request/response tool.
-var (
-	locationProviders = map[string]bool{"gps": true, "network": true, "passive": true}
-	locationRequests  = map[string]bool{"once": true, "last": true}
-)
-
 func handleGetLocation(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	provider := strings.ToLower(req.GetString("provider", "network"))
-	if !locationProviders[provider] {
-		return mcp.NewToolResultError(fmt.Sprintf("unknown provider %q (want gps, network or passive)", provider)), nil
+	args, err := termuxapi.LocationArgs(req.GetString("provider", "network"), req.GetString("request", "once"))
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
-	request := strings.ToLower(req.GetString("request", "once"))
-	if !locationRequests[request] {
-		return mcp.NewToolResultError(fmt.Sprintf("unknown request %q (want once or last)", request)), nil
-	}
-	return runJSONTool(ctx, req, binLocation, []string{"-p", provider, "-r", request}, locationExecTimeout)
+	return runJSONTool(ctx, req, binLocation, args, locationExecTimeout)
 }
 
 func handleGetWifiInfo(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -98,10 +70,7 @@ func handleGetBrightness(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 	}
 	timeout := reqTimeout(req, defaultExecTimeout)
 
-	res, err := runSensorCmd(ctx, binSettings, []string{"get", "system", "screen_brightness"}, timeout)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
+	res := runSensorCmd(ctx, binSettings, []string{"get", "system", "screen_brightness"}, timeout)
 	level, perr := parseSettingsInt(res.Stdout)
 	if res.ExitCode != 0 || res.TimedOut || perr != nil {
 		detail := strings.TrimSpace(res.Stderr)
@@ -114,7 +83,7 @@ func handleGetBrightness(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 	out := brightnessResult{Brightness: level, Source: "settings"}
 	// Auto-brightness mode is informative only; failure to read it does not
 	// fail the tool.
-	if modeRes, merr := runSensorCmd(ctx, binSettings, []string{"get", "system", "screen_brightness_mode"}, timeout); merr == nil && modeRes.ExitCode == 0 {
+	if modeRes := runSensorCmd(ctx, binSettings, []string{"get", "system", "screen_brightness_mode"}, timeout); !modeRes.Failed() {
 		if mode, perr := parseSettingsInt(modeRes.Stdout); perr == nil {
 			out.Auto = mode == 1
 		}
@@ -169,11 +138,9 @@ func handleListSensors(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	// Failure to list is reported inline rather than failing the whole tool:
 	// the availability map above is still useful on its own.
 	if tools["list_sensors"].Available {
-		res, err := runSensorCmd(ctx, binSensor, []string{"-l"}, reqTimeout(req, defaultExecTimeout))
+		res := runSensorCmd(ctx, binSensor, []string{"-l"}, reqTimeout(req, defaultExecTimeout))
 		switch {
-		case err != nil:
-			out["hardware_error"] = err.Error()
-		case res.ExitCode != 0 || res.TimedOut:
+		case res.Failed():
 			detail := strings.TrimSpace(res.Stderr)
 			if detail == "" {
 				detail = strings.TrimSpace(res.Stdout)
@@ -190,7 +157,7 @@ func handleListSensors(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 			}
 		}
 	} else {
-		out["hardware_error"] = missingTermuxAPIHint
+		out["hardware_error"] = termuxapi.MissingHint
 	}
 
 	body, err := json.Marshal(out)

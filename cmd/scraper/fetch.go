@@ -2,10 +2,12 @@
 // transport in an http.Client, applies per-request limits (timeout, max body,
 // custom headers / user agent), and optionally retries until a wait_selector
 // matches. The LRU cache fronts the whole thing so repeated calls in the same
-// session do not re-hit the network.
+// session do not re-hit the network, and concurrent identical fetches share
+// one request.
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +17,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
@@ -23,22 +26,23 @@ import (
 const (
 	defaultUserAgent      = "DroidMCP-Scraper/1.0 (+https://github.com/kahz12/droidmcp)"
 	defaultRequestTimeout = 20 * time.Second
-	defaultMaxBodyBytes   = 10 * 1024 * 1024 // 10 MiB
 	maxWaitAttempts       = 10
 	defaultWaitInterval   = 1 * time.Second
 	maxWaitInterval       = 30 * time.Second
 )
 
+// maxBodyBytes caps a response body (10 MiB). It is a var only so tests can
+// shrink it.
+var maxBodyBytes int64 = 10 * 1024 * 1024
+
 // fetchOptions is the per-call surface every handler can populate from MCP
 // arguments. Anything here that is left zero falls back to a sane default.
 type fetchOptions struct {
-	URL          string
-	Method       string
-	UserAgent    string
-	Headers      map[string]string
-	Timeout      time.Duration
-	MaxBodyBytes int64
-	NoCache      bool
+	URL       string
+	UserAgent string
+	Headers   map[string]string
+	Timeout   time.Duration
+	NoCache   bool
 
 	// WaitSelector, if set, makes fetch retry until the response body matches
 	// the CSS selector or until WaitAttempts is exhausted. This is a poor
@@ -50,17 +54,11 @@ type fetchOptions struct {
 }
 
 func (o *fetchOptions) normalize() {
-	if o.Method == "" {
-		o.Method = http.MethodGet
-	}
 	if o.UserAgent == "" {
 		o.UserAgent = defaultUserAgent
 	}
 	if o.Timeout <= 0 {
 		o.Timeout = defaultRequestTimeout
-	}
-	if o.MaxBodyBytes <= 0 {
-		o.MaxBodyBytes = defaultMaxBodyBytes
 	}
 	if o.WaitSelector != "" {
 		if o.WaitAttempts <= 0 {
@@ -106,9 +104,6 @@ func fetch(ctx context.Context, opts fetchOptions) (*cachedResponse, error) {
 	var stale *cachedResponse
 	if !opts.NoCache {
 		if hit, ok := fetchCache.Get(key); ok {
-			if int64(len(hit.Body)) > opts.MaxBodyBytes {
-				return nil, fmt.Errorf("response exceeded max body size of %d bytes", opts.MaxBodyBytes)
-			}
 			if opts.WaitSelector == "" || selectorMatches(hit.Body, opts.WaitSelector) {
 				// Defensive copy so callers cannot mutate the cached entry.
 				out := hit.clone()
@@ -119,6 +114,16 @@ func fetch(ctx context.Context, opts fetchOptions) (*cachedResponse, error) {
 		}
 	}
 
+	if !opts.NoCache && opts.WaitSelector == "" {
+		return fetchShared(ctx, key, opts)
+	}
+	return fetchNetwork(ctx, key, opts, stale)
+}
+
+// fetchNetwork requests the page, retrying until WaitSelector matches when it
+// is set, and caches the response unless NoCache. stale is a cached response
+// to fall back on when every attempt fails.
+func fetchNetwork(ctx context.Context, key string, opts fetchOptions, stale *cachedResponse) (*cachedResponse, error) {
 	attempts := 1
 	if opts.WaitSelector != "" {
 		attempts = opts.WaitAttempts
@@ -160,11 +165,67 @@ func fetch(ctx context.Context, opts fetchOptions) (*cachedResponse, error) {
 	return last, nil
 }
 
+// inflight coalesces concurrent cache misses for the same page: the first
+// caller fetches it and the others wait for that response instead of sending
+// the same request again. An agent that fans out over one URL, or retries
+// while the first call is still loading, then costs one request.
+var inflight = struct {
+	mu    sync.Mutex
+	calls map[string]*flight
+}{calls: map[string]*flight{}}
+
+type flight struct {
+	done chan struct{}
+	res  *cachedResponse
+	err  error
+}
+
+// fetchShared is fetchNetwork for a plain cacheable fetch, joined to an
+// identical one already in progress when there is one. Each caller gets its
+// own copy of the response. A follower waits at most its own timeout, and when
+// the request it waited on ended only because that caller's context did, it
+// fetches for itself.
+func fetchShared(ctx context.Context, key string, opts fetchOptions) (*cachedResponse, error) {
+	inflight.mu.Lock()
+	if f, ok := inflight.calls[key]; ok {
+		inflight.mu.Unlock()
+		timer := time.NewTimer(opts.Timeout)
+		defer timer.Stop()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return nil, fmt.Errorf("fetch %s: %w", opts.URL, context.DeadlineExceeded)
+		}
+		if errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded) {
+			return fetchNetwork(ctx, key, opts, nil)
+		}
+		if f.err != nil {
+			return nil, f.err
+		}
+		return f.res.clone(), nil
+	}
+	f := &flight{done: make(chan struct{})}
+	inflight.calls[key] = f
+	inflight.mu.Unlock()
+
+	f.res, f.err = fetchNetwork(ctx, key, opts, nil)
+	inflight.mu.Lock()
+	delete(inflight.calls, key)
+	inflight.mu.Unlock()
+	close(f.done)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.res.clone(), nil
+}
+
 func doRequest(ctx context.Context, opts fetchOptions) (*cachedResponse, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, opts.Method, opts.URL, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, opts.URL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -180,12 +241,12 @@ func doRequest(ctx context.Context, opts fetchOptions) (*cachedResponse, error) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, opts.MaxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(body)) > opts.MaxBodyBytes {
-		return nil, fmt.Errorf("response exceeded max body size of %d bytes", opts.MaxBodyBytes)
+	if int64(len(body)) > maxBodyBytes {
+		return nil, fmt.Errorf("response exceeded max body size of %d bytes", maxBodyBytes)
 	}
 
 	return &cachedResponse{
@@ -201,7 +262,7 @@ func doRequest(ctx context.Context, opts fetchOptions) (*cachedResponse, error) 
 // least one element in body. Errors (malformed HTML / bad selector) count as
 // "no match" so the caller will keep waiting up to WaitAttempts.
 func selectorMatches(body []byte, selector string) bool {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
@@ -209,12 +270,10 @@ func selectorMatches(body []byte, selector string) bool {
 }
 
 // cacheKey builds a stable hash for the opts that affect the response. URL +
-// method + sorted headers + user agent are enough; the cache TTL handles
-// volatility.
+// sorted headers + user agent are enough (every fetch is a GET); the cache TTL
+// handles volatility.
 func cacheKey(opts fetchOptions) string {
 	h := sha256.New()
-	h.Write([]byte(opts.Method))
-	h.Write([]byte("\x00"))
 	h.Write([]byte(opts.URL))
 	h.Write([]byte("\x00"))
 	h.Write([]byte(opts.UserAgent))

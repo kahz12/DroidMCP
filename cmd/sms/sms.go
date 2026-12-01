@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/phone"
 	"github.com/kahz12/droidmcp/internal/termuxapi"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -19,7 +19,6 @@ const (
 	maxLimit           = 500
 	maxOffset          = 1_000_000
 	maxSimSlot         = 32
-	maxBodyRunes       = 4000
 )
 
 // validSMSTypes mirrors the message boxes termux-sms-list accepts for -t.
@@ -36,24 +35,21 @@ func handleListSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if !validSMSTypes[smsType] {
 		return mcp.NewToolResultError(fmt.Sprintf("unknown type %q (want all, inbox, sent, draft, outbox, failed or queued)", smsType)), nil
 	}
-	limit := clampLimit(req.GetInt("limit", defaultListLimit))
+	limit := clampLimit(req.GetInt("limit", defaultListLimit), defaultListLimit)
 	offset := clampOffset(req.GetInt("offset", 0))
 
 	if err := ensureBinaries(binSMSList); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runCmd(ctx, binSMSList, listArgs(smsType, limit, offset), "", reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runCmd(ctx, binSMSList, listArgs(smsType, limit, offset), "", reqTimeout(req, defaultExecTimeout))
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
 	if msg, failed := termuxapi.Failure(binSMSList, res.Stdout); failed {
 		return mcp.NewToolResultError(msg), nil
 	}
-	return jsonPassthrough(res.Stdout)
+	return core.RawJSONResult(res.Stdout)
 }
 
 type searchResult struct {
@@ -74,16 +70,13 @@ func handleSearchSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	if !validSMSTypes[smsType] {
 		return mcp.NewToolResultError(fmt.Sprintf("unknown type %q (want all, inbox, sent, draft, outbox, failed or queued)", smsType)), nil
 	}
-	limit := clampLimit(req.GetInt("limit", defaultSearchLimit))
+	limit := clampLimit(req.GetInt("limit", defaultSearchLimit), defaultSearchLimit)
 
 	if err := ensureBinaries(binSMSList); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runCmd(ctx, binSMSList, listArgs(smsType, limit, 0), "", reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runCmd(ctx, binSMSList, listArgs(smsType, limit, 0), "", reqTimeout(req, defaultExecTimeout))
+	if res.Failed() {
 		body, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(body)), nil
 	}
@@ -95,7 +88,7 @@ func handleSearchSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 		return mcp.NewToolResultError(perr.Error()), nil
 	}
 	matched := filterMessages(msgs, query, number)
-	return jsonResult(searchResult{Count: len(matched), Messages: matched})
+	return core.JSONResult(searchResult{Count: len(matched), Messages: matched})
 }
 
 type sendResult struct {
@@ -115,11 +108,8 @@ func handleSendSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	}
 
 	body := req.GetString("text", "")
-	if strings.TrimSpace(body) == "" {
-		return mcp.NewToolResultError("`text` is required and must not be empty"), nil
-	}
-	if utf8.RuneCountInString(body) > maxBodyRunes {
-		return mcp.NewToolResultError(fmt.Sprintf("`text` is too long: %d characters, max %d", utf8.RuneCountInString(body), maxBodyRunes)), nil
+	if err := phone.CheckBody(body); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
 
 	// Recipients are validated phone numbers passed as one argv element; the
@@ -138,11 +128,8 @@ func handleSendSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if err := ensureBinaries(binSMSSend); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	res, err := runCmd(ctx, binSMSSend, args, body, reqTimeout(req, defaultExecTimeout))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	if res.ExitCode != 0 || res.TimedOut || res.Cancelled {
+	res := runCmd(ctx, binSMSSend, args, body, reqTimeout(req, defaultExecTimeout))
+	if res.Failed() {
 		errBody, _ := json.Marshal(res)
 		return mcp.NewToolResultError(string(errBody)), nil
 	}
@@ -152,7 +139,7 @@ func handleSendSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	if msg, failed := termuxapi.Failure(binSMSSend, res.Stdout); failed {
 		return mcp.NewToolResultError(msg), nil
 	}
-	return jsonResult(sendResult{Sent: true, Recipients: nums, SimSlot: slotPtr})
+	return core.JSONResult(sendResult{Sent: true, Recipients: nums, SimSlot: slotPtr})
 }
 
 // listArgs builds the termux-sms-list argument vector. Every value is either a
@@ -227,9 +214,11 @@ func normalizeNumber(s string) string {
 	return b.String()
 }
 
-func clampLimit(n int) int {
+// clampLimit maps a non-positive limit to the tool's default and caps it at
+// maxLimit.
+func clampLimit(n, def int) int {
 	if n <= 0 {
-		return defaultListLimit
+		return def
 	}
 	if n > maxLimit {
 		return maxLimit
@@ -245,26 +234,4 @@ func clampOffset(n int) int {
 		return maxOffset
 	}
 	return n
-}
-
-// jsonPassthrough returns stdout as-is when it already is a JSON document, and
-// wraps it as {"raw": …} otherwise.
-func jsonPassthrough(stdout string) (*mcp.CallToolResult, error) {
-	s := strings.TrimSpace(stdout)
-	if s != "" && json.Valid([]byte(s)) {
-		return mcp.NewToolResultText(s), nil
-	}
-	body, err := json.Marshal(map[string]string{"raw": s})
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
 }

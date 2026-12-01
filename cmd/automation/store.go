@@ -6,15 +6,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kahz12/droidmcp/internal/logger"
 )
 
-// task is a scheduled script. NextRun is persisted so an interval task keeps
-// its phase across restarts; sched is rebuilt from Cron/IntervalSeconds.
+// task is a scheduled script. NextRun is saved with the task, and openStore
+// moves a past one forward along the same prev + k*every grid, so an interval
+// task keeps its grid across restarts; sched is rebuilt from
+// Cron/IntervalSeconds.
 type task struct {
 	ID              string            `json:"id"`
 	Name            string            `json:"name,omitempty"`
@@ -48,24 +53,47 @@ func (r runRecord) ok() bool {
 	return r.ExitCode == 0 && !r.TimedOut && !r.Cancelled && r.Error == ""
 }
 
-// storeFile is the on-disk layout.
+// storeVersion is the layout saveLocked writes. Version 1 kept every task's
+// history inside the tasks file; openStore moves it into the history files.
+const storeVersion = 2
+
+// storeFile is the on-disk layout of the tasks file. History is only read, from
+// a version 1 file.
 type storeFile struct {
 	Version int                    `json:"version"`
 	Tasks   []*task                `json:"tasks"`
 	History map[string][]runRecord `json:"history,omitempty"`
 }
 
-// store keeps tasks and their run history in one JSON file, rewritten
-// atomically on every change. History is capped per task and its output is
-// trimmed, so the file stays small however often tasks run.
+// store keeps the tasks in one JSON file and each task's run history in a file
+// of its own under histDir, every file rewritten atomically. The tasks file
+// changes only when a task is added or removed; a finished run rewrites only
+// its own task's history, which is capped per task with its output trimmed,
+// so a run costs a few KiB on disk however many tasks there are.
 type store struct {
 	path    string
+	histDir string
 	mu      sync.Mutex
 	tasks   map[string]*task
 	history map[string][]runRecord // oldest first
 }
 
 var errTaskNotFound = errors.New("task not found")
+
+// taskIDRe bounds task ids to what can safely name a history file. Ids
+// newTaskID makes always match; one read from an edited store that does not
+// is refused.
+var taskIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// historyDirFor names the directory that holds the history files of the store
+// at path: "tasks.json" keeps them in "tasks-history".
+func historyDirFor(path string) string {
+	return strings.TrimSuffix(path, filepath.Ext(path)) + "-history"
+}
+
+func (s *store) historyPath(id string) string {
+	return filepath.Join(s.histDir, id+".json")
+}
 
 // storePath is where tasks live: DROIDMCP_AUTOMATION_DB if set, otherwise
 // ~/.droidmcp/automation-tasks.json.
@@ -85,7 +113,7 @@ func storePath() string {
 // tasks with an empty list on the next save. Runs missed while the server was
 // down are skipped, as cron does: NextRun moves to the next time after now.
 func openStore(path string, loc *time.Location, now time.Time) (*store, error) {
-	s := &store{path: path, tasks: map[string]*task{}, history: map[string][]runRecord{}}
+	s := &store{path: path, histDir: historyDirFor(path), tasks: map[string]*task{}, history: map[string][]runRecord{}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -101,6 +129,9 @@ func openStore(path string, loc *time.Location, now time.Time) (*store, error) {
 		if t == nil || t.ID == "" {
 			continue
 		}
+		if !taskIDRe.MatchString(t.ID) {
+			return nil, fmt.Errorf("task id %q in %s is not a valid id", t.ID, path)
+		}
 		sched, err := parseSchedule(t.Cron, time.Duration(t.IntervalSeconds)*time.Second, loc)
 		if err != nil {
 			return nil, fmt.Errorf("task %s in %s: %w", t.ID, path, err)
@@ -111,27 +142,90 @@ func openStore(path string, loc *time.Location, now time.Time) (*store, error) {
 		}
 		s.tasks[t.ID] = t
 	}
-	for id, runs := range file.History {
-		if _, ok := s.tasks[id]; ok {
+	for id := range s.tasks {
+		runs, err := readHistory(s.historyPath(id))
+		if err != nil {
+			// History is a record of past runs, not configuration: losing an
+			// unreadable one must not keep the tasks from running.
+			logger.Warn("task history is unreadable; starting it empty", "task", id, "error", err.Error())
+			continue
+		}
+		if runs != nil {
 			s.history[id] = runs
+		}
+	}
+	if file.Version < storeVersion {
+		if err := s.migrate(file.History); err != nil {
+			return nil, fmt.Errorf("upgrade task store %s: %w", path, err)
 		}
 	}
 	return s, nil
 }
 
-// saveLocked writes the store atomically: a temp file in the same directory,
-// fsynced and renamed over the old one. Callers hold s.mu.
+// migrate moves the history a version 1 file kept inline into the history
+// files, then rewrites the tasks file without it. A history file already
+// present wins: it can only be newer.
+func (s *store) migrate(inline map[string][]runRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, runs := range inline {
+		if _, ok := s.tasks[id]; !ok {
+			continue
+		}
+		if _, have := s.history[id]; have {
+			continue
+		}
+		s.history[id] = runs
+		if err := s.saveHistoryLocked(id); err != nil {
+			return err
+		}
+	}
+	return s.saveLocked()
+}
+
+// readHistory loads one task's history file; a missing file is no history.
+func readHistory(path string) ([]runRecord, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var runs []runRecord
+	if err := json.Unmarshal(data, &runs); err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+// saveLocked writes the tasks file. Callers hold s.mu.
 func (s *store) saveLocked() error {
-	file := storeFile{Version: 1, Tasks: s.sortedLocked(), History: s.history}
-	data, err := json.MarshalIndent(file, "", "  ")
+	data, err := json.MarshalIndent(storeFile{Version: storeVersion, Tasks: s.sortedLocked()}, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
+	return writeAtomic(s.path, ".automation-tasks-*.json", data)
+}
+
+// saveHistoryLocked writes one task's history file. Callers hold s.mu.
+func (s *store) saveHistoryLocked(id string) error {
+	data, err := json.MarshalIndent(s.history[id], "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(s.historyPath(id), ".history-*.json", data)
+}
+
+// writeAtomic replaces path with data: a temp file (named by pattern) in the
+// same directory, fsynced and renamed over the old one, so a crash leaves
+// either the old file or the new one. The directory is created private.
+func writeAtomic(path, pattern string, data []byte) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".automation-tasks-*.json")
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return err
 	}
@@ -143,7 +237,7 @@ func (s *store) saveLocked() error {
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), s.path)
+		err = os.Rename(f.Name(), path)
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
@@ -179,6 +273,9 @@ func copyTask(t *task) task {
 
 // add stores t, refusing duplicates and more than maxTasks tasks.
 func (s *store) add(t task) error {
+	if !taskIDRe.MatchString(t.ID) {
+		return fmt.Errorf("task id %q is not a valid id", t.ID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.tasks) >= maxTasks {
@@ -203,12 +300,20 @@ func (s *store) remove(id string) error {
 	if !ok {
 		return errTaskNotFound
 	}
-	runs := s.history[id]
+	runs, hadRuns := s.history[id]
 	delete(s.tasks, id)
 	delete(s.history, id)
 	if err := s.saveLocked(); err != nil {
-		s.tasks[id], s.history[id] = t, runs
+		s.tasks[id] = t
+		if hadRuns {
+			s.history[id] = runs
+		}
 		return fmt.Errorf("save task store: %w", err)
+	}
+	// The task is gone either way; a history file left behind is only
+	// unused disk.
+	if err := os.Remove(s.historyPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logger.Warn("could not delete task history", "task", id, "error", err.Error())
 	}
 	return nil
 }
@@ -242,7 +347,10 @@ func (s *store) count() int {
 
 // takeDue returns the tasks due at now and moves each one's NextRun to its
 // following fire time, so a slow run cannot make the scheduler fire it twice.
-func (s *store) takeDue(now time.Time) ([]task, error) {
+// The new NextRun is not written to disk: after a restart openStore derives
+// the same fire time from the saved one, so saving here would only rewrite
+// the tasks file on every tick.
+func (s *store) takeDue(now time.Time) []task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var due []task
@@ -253,10 +361,7 @@ func (s *store) takeDue(now time.Time) ([]task, error) {
 		due = append(due, copyTask(t))
 		t.NextRun = t.sched.next(now, t.NextRun)
 	}
-	if len(due) == 0 {
-		return nil, nil
-	}
-	return due, s.saveLocked()
+	return due
 }
 
 // earliestNext returns the soonest NextRun among all tasks.
@@ -292,7 +397,7 @@ func (s *store) appendRun(id string, rec runRecord) error {
 		runs = append([]runRecord(nil), runs[len(runs)-historyPerTask:]...)
 	}
 	s.history[id] = runs
-	return s.saveLocked()
+	return s.saveHistoryLocked(id)
 }
 
 // runs returns up to limit runs of a task, newest first.

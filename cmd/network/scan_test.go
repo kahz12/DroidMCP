@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -166,5 +167,17 @@ func TestParsePortsInvalid(t *testing.T) {
 		if _, err := parsePorts(b); err == nil {
 			t.Errorf("expected error for %q", b)
 		}
+	}
+}
+
+// A capped scan cut short by its deadline reports both, so the result still
+// says the subnet was larger than what was scanned.
+func TestScanSubnetTimeoutKeepsCapNote(t *testing.T) {
+	_, ipnet, _ := net.ParseCIDR("10.255.0.0/16")
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := scanSubnet(ctx, ipnet)
+	if !errors.Is(err, errSubnetCapped) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want both the deadline and the cap", err)
 	}
 }

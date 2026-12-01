@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
-	"unicode/utf8"
+
+	"github.com/kahz12/droidmcp/internal/proc"
 )
 
 // execOptions carries everything runCommand needs. Trusted=true skips the
@@ -28,19 +28,13 @@ type execOptions struct {
 	Trusted  bool
 }
 
-// execResult is the JSON wire format every tool returns. stdout and stderr
-// are kept separate (rather than mixed via CombinedOutput) so callers can
-// grep one without the other.
+// execResult is the JSON wire format every tool returns: the command and its
+// arguments, then the run (stdout and stderr kept separate so callers can grep
+// one without the other).
 type execResult struct {
-	Command    string   `json:"command"`
-	Args       []string `json:"args,omitempty"`
-	Stdout     string   `json:"stdout"`
-	Stderr     string   `json:"stderr"`
-	ExitCode   int      `json:"exit_code"`
-	TimedOut   bool     `json:"timed_out,omitempty"`
-	Cancelled  bool     `json:"cancelled,omitempty"`
-	DurationMs int64    `json:"duration_ms"`
-	Truncated  bool     `json:"truncated,omitempty"`
+	Command string   `json:"command"`
+	Args    []string `json:"args,omitempty"`
+	*proc.Result
 }
 
 const (
@@ -51,10 +45,10 @@ const (
 )
 
 // runCommand is the single execution path used by every handler in this
-// server. It enforces the allowlist (unless opts.Trusted), applies the
-// per-call timeout, captures stdout/stderr separately with byte caps, and
-// SIGTERMs the child process group on context cancellation before escalating
-// to SIGKILL after a short grace period.
+// server. It enforces the allowlist (unless opts.Trusted), checks the working
+// directory, and runs the program through proc.Run: per-call timeout, capped
+// stdout/stderr, and SIGTERM to the child's process group on timeout or
+// cancellation. The error return is for a call refused before anything ran.
 func runCommand(ctx context.Context, opts execOptions) (*execResult, error) {
 	if strings.TrimSpace(opts.Command) == "" {
 		return nil, errors.New("command is empty")
@@ -81,11 +75,6 @@ func runCommand(ctx context.Context, opts execOptions) (*execResult, error) {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = defaultMaxBytes
 	}
-
-	cctx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(cctx, opts.Command, opts.Args...)
 	if opts.Cwd != "" {
 		info, err := os.Stat(opts.Cwd)
 		if err != nil {
@@ -94,72 +83,28 @@ func runCommand(ctx context.Context, opts execOptions) (*execResult, error) {
 		if !info.IsDir() {
 			return nil, fmt.Errorf("cwd %q is not a directory", opts.Cwd)
 		}
-		cmd.Dir = opts.Cwd
 	}
+	var env []string
 	if len(opts.EnvExtra) > 0 {
-		env := os.Environ()
+		env = os.Environ()
 		for k, v := range opts.EnvExtra {
 			env = append(env, k+"="+v)
 		}
-		cmd.Env = env
 	}
+	var stdin io.Reader
 	if opts.Stdin != "" {
-		cmd.Stdin = strings.NewReader(opts.Stdin)
+		stdin = strings.NewReader(opts.Stdin)
 	}
-
-	stdout := &cappedBuffer{max: opts.MaxBytes}
-	stderr := &cappedBuffer{max: opts.MaxBytes}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-
-	// Place the child in its own process group so signal-on-cancel reaches
-	// any helpers it forked (e.g. shell pipelines).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	// When ctx (or our timeout) fires, send SIGTERM to the whole group and
-	// let the runtime SIGKILL after WaitDelay.
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err == nil {
-			return nil
-		}
-		return cmd.Process.Signal(syscall.SIGTERM)
-	}
-	cmd.WaitDelay = 2 * time.Second
-
-	start := time.Now()
-	waitErr := cmd.Run()
-	elapsed := time.Since(start)
-
-	res := &execResult{
-		Command:    opts.Command,
-		Args:       opts.Args,
-		Stdout:     safeUTF8(stdout.Bytes()),
-		Stderr:     safeUTF8(stderr.Bytes()),
-		DurationMs: elapsed.Milliseconds(),
-		Truncated:  stdout.truncated || stderr.truncated,
-	}
-	// Distinguish "we ran out of time" from "the parent cancelled us".
-	if cctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
-		res.TimedOut = true
-	} else if ctx.Err() != nil {
-		res.Cancelled = true
-	}
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			res.ExitCode = exitErr.ExitCode()
-		} else {
-			res.ExitCode = -1
-			if res.Stderr != "" {
-				res.Stderr += "\n"
-			}
-			res.Stderr += waitErr.Error()
-		}
-	}
-	return res, nil
+	res := proc.Run(ctx, proc.Options{
+		Name:     opts.Command,
+		Args:     opts.Args,
+		Dir:      opts.Cwd,
+		Env:      env,
+		Stdin:    stdin,
+		Timeout:  opts.Timeout,
+		MaxBytes: opts.MaxBytes,
+	})
+	return &execResult{Command: opts.Command, Args: opts.Args, Result: res}, nil
 }
 
 // allowAll is the DROIDMCP_TERMUX_ALLOWLIST value that explicitly lets
@@ -168,7 +113,10 @@ const allowAll = "*"
 
 // checkAllowlistConfig validates DROIDMCP_TERMUX_ALLOWLIST at startup and
 // reports whether it opts into an unrestricted run_command. There is no
-// allow-all default: the variable must list commands, or be exactly "*".
+// allow-all default: the variable must list commands, or be exactly "*". An
+// entry is a command name or an absolute path; a relative path such as
+// "bin/tool" would name a different file in every cwd a caller picks, so it is
+// refused.
 func checkAllowlistConfig(raw string) (unrestricted bool, err error) {
 	entries := parseAllowlist(raw)
 	if len(entries) == 0 {
@@ -180,27 +128,74 @@ func checkAllowlistConfig(raw string) (unrestricted bool, err error) {
 		}
 		return true, nil
 	}
+	for entry := range entries {
+		if strings.Contains(entry, "/") && !filepath.IsAbs(entry) {
+			return false, fmt.Errorf("%s entry %q must be a command name or an absolute path", allowlistEnv, entry)
+		}
+	}
 	return false, nil
 }
 
 // allowlistCheck returns nil if the command is permitted under
-// DROIDMCP_TERMUX_ALLOWLIST: listed by full command or by basename (so callers
-// can pass either "ls" or "/usr/bin/ls"), or the list is "*". An empty list
-// permits nothing; main refuses to start that way while run_command is
-// enabled, and the check stays closed regardless.
+// DROIDMCP_TERMUX_ALLOWLIST, or the list is "*". A command name must be listed
+// as such; exec then resolves it through the server's PATH. A path must be
+// absolute and is permitted when it is listed itself, or when its name is
+// listed and it is the very file that name resolves to in the server's PATH
+// ("/data/data/com.termux/files/usr/bin/ls" for "ls"): another file that
+// happens to be called ls is a different program. An empty list permits
+// nothing; main refuses to start that way while run_command is enabled, and
+// the check stays closed regardless.
 func allowlistCheck(command string) error {
 	allowed := parseAllowlist(os.Getenv(allowlistEnv))
 	if _, ok := allowed[allowAll]; ok {
 		return nil
 	}
-	base := filepath.Base(command)
-	if _, ok := allowed[command]; ok {
+	refused := fmt.Errorf("command %q not in %s", command, allowlistEnv)
+	if !strings.Contains(command, "/") {
+		if _, ok := allowed[command]; ok {
+			return nil
+		}
+		return refused
+	}
+	if !filepath.IsAbs(command) {
+		return fmt.Errorf("command %q: give a command name or an absolute path; a relative path is not checked against %s", command, allowlistEnv)
+	}
+	path := filepath.Clean(command)
+	if _, ok := allowed[path]; ok {
 		return nil
 	}
-	if _, ok := allowed[base]; ok {
-		return nil
+	name := filepath.Base(path)
+	if _, ok := allowed[name]; !ok {
+		return refused
 	}
-	return fmt.Errorf("command %q not in DROIDMCP_TERMUX_ALLOWLIST", command)
+	resolved, err := exec.LookPath(name)
+	if err != nil || !sameFile(resolved, path) {
+		return fmt.Errorf("command %q is not the %q that %s allows (that one is %s in the server's PATH)", command, name, allowlistEnv, describePath(resolved, err))
+	}
+	return nil
+}
+
+// sameFile reports whether a and b name the same existing file, following
+// symlinks (on Termux /usr/bin may be reached through a link).
+func sameFile(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
+// describePath names where an allowlisted command resolves, for the refusal
+// message.
+func describePath(resolved string, err error) string {
+	if err != nil {
+		return "not found"
+	}
+	return resolved
 }
 
 // dangerousEnvPrefixes name environment variables that steer the dynamic
@@ -226,6 +221,8 @@ func checkEnvExtra(env map[string]string) error {
 	return nil
 }
 
+// parseAllowlist splits DROIDMCP_TERMUX_ALLOWLIST into its entries, trimmed,
+// with absolute paths cleaned so "/usr//bin/ls" matches "/usr/bin/ls".
 func parseAllowlist(raw string) map[string]struct{} {
 	out := make(map[string]struct{})
 	for _, p := range strings.Split(raw, ",") {
@@ -233,64 +230,10 @@ func parseAllowlist(raw string) map[string]struct{} {
 		if p == "" {
 			continue
 		}
+		if filepath.IsAbs(p) {
+			p = filepath.Clean(p)
+		}
 		out[p] = struct{}{}
 	}
 	return out
-}
-
-// cappedBuffer is an io.Writer that drops bytes past max and records the
-// overflow. Using one instead of bytes.Buffer keeps a runaway child from
-// exhausting memory.
-type cappedBuffer struct {
-	mu        sync.Mutex
-	buf       []byte
-	max       int64
-	truncated bool
-}
-
-func (c *cappedBuffer) Write(p []byte) (int, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	remaining := c.max - int64(len(c.buf))
-	if remaining <= 0 {
-		c.truncated = true
-		return len(p), nil
-	}
-	if int64(len(p)) > remaining {
-		c.buf = append(c.buf, p[:remaining]...)
-		c.truncated = true
-		return len(p), nil
-	}
-	c.buf = append(c.buf, p...)
-	return len(p), nil
-}
-
-func (c *cappedBuffer) Bytes() []byte {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]byte, len(c.buf))
-	copy(out, c.buf)
-	return out
-}
-
-// safeUTF8 returns b verbatim when it is already valid UTF-8 (the common
-// case). Otherwise it replaces invalid bytes with U+FFFD so the result is
-// safe to pass through mcp.NewToolResultText / JSON encoding.
-func safeUTF8(b []byte) string {
-	if utf8.Valid(b) {
-		return string(b)
-	}
-	var out strings.Builder
-	out.Grow(len(b))
-	for i := 0; i < len(b); {
-		r, size := utf8.DecodeRune(b[i:])
-		if r == utf8.RuneError && size == 1 {
-			out.WriteRune('�')
-			i++
-			continue
-		}
-		out.WriteRune(r)
-		i += size
-	}
-	return out.String()
 }

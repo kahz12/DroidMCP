@@ -74,7 +74,8 @@ func Nameservers(path string) []string {
 // It sets only Resolver.Dial, not PreferGo: a binary built with cgo (Termux's
 // own Go builds that way) keeps resolving through Android's libc, which
 // follows the network's DNS, Private DNS and VPNs; only a binary without cgo,
-// which has no resolver but Go's, uses Termux's fixed servers.
+// which has no resolver but Go's, uses the servers listed in Termux's
+// resolv.conf.
 func Install() []string {
 	return install(net.DefaultResolver, SystemPath, termuxPath())
 }

@@ -56,7 +56,7 @@ func handleCreateTask(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	}
 	sched.poke()
 	logger.Info("task created", "task", t.ID, "name", t.Name, "next_run", t.NextRun.In(sched.loc).Format(time.RFC3339))
-	return jsonResult(sched.view(t))
+	return core.JSONResult(sched.view(t))
 }
 
 // buildTask validates a create_task call. Everything that would make the task
@@ -120,7 +120,7 @@ func buildTask(req mcp.CallToolRequest, now time.Time) (task, error) {
 		}
 	}
 
-	env := stringMapArg(req, "env_extra")
+	env := core.StringMapArg(req, "env_extra")
 	for k := range env {
 		if k == "" || strings.ContainsAny(k, "= ") {
 			return task{}, fmt.Errorf("env_extra key %q is not a valid variable name", k)
@@ -167,7 +167,7 @@ func handleListTasks(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolRes
 	for i, t := range tasks {
 		views[i] = sched.view(t)
 	}
-	return jsonResult(map[string]any{
+	return core.JSONResult(map[string]any{
 		"time_zone": sched.loc.String(),
 		"count":     len(views),
 		"tasks":     views,
@@ -210,7 +210,7 @@ func handleDeleteTask(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 		return mcp.NewToolResultError(taskError(id, err)), nil
 	}
 	logger.Info("task deleted", "task", id, "stopped_running", wasRunning)
-	return jsonResult(map[string]any{"deleted": id, "stopped_running": wasRunning})
+	return core.JSONResult(map[string]any{"deleted": id, "stopped_running": wasRunning})
 }
 
 func handleTaskHistory(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -229,7 +229,7 @@ func handleTaskHistory(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	for i := range runs {
 		runs[i].StartedAt = runs[i].StartedAt.In(sched.loc)
 	}
-	return jsonResult(map[string]any{"id": id, "count": len(runs), "runs": runs})
+	return core.JSONResult(map[string]any{"id": id, "count": len(runs), "runs": runs})
 }
 
 func taskError(id string, err error) string {
@@ -237,31 +237,4 @@ func taskError(id string, err error) string {
 		return fmt.Sprintf("task %q not found", id)
 	}
 	return err.Error()
-}
-
-func jsonResult(v any) (*mcp.CallToolResult, error) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	return mcp.NewToolResultText(string(body)), nil
-}
-
-// stringMapArg pulls a string->string map out of a JSON-decoded object arg,
-// dropping non-string values. Mirrors the helper in cmd/termux.
-func stringMapArg(req mcp.CallToolRequest, name string) map[string]string {
-	raw, ok := req.GetArguments()[name].(map[string]any)
-	if !ok || len(raw) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(raw))
-	for k, val := range raw {
-		if s, ok := val.(string); ok {
-			out[k] = s
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }

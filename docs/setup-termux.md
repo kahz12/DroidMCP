@@ -75,7 +75,7 @@ minimum you should set:
 
 | Variable | Why |
 |----------|-----|
-| `DROIDMCP_PORT` | Optional: every server has its own default port (`3000`–`3013`); set it only to move one. |
+| `DROIDMCP_PORT` | Optional: every server has its own default port (`3000`–`3014`); set it only to move one. |
 | `DROIDMCP_ROOT` | The default `/` is **insecure** — override to a real directory. `filesystem`, `media` and `sqlite` refuse to start with `/`. |
 | `DROIDMCP_API_KEY` (or per-server) | Required as soon as the listener is reachable from anything but `localhost`. |
 | `GITHUB_TOKEN` | Required to run `mcp-github`. |
@@ -143,8 +143,8 @@ the [usage guide](usage.md#talking-to-a-server).
 
 DroidMCP servers always listen on the loopback interface. The
 low-privilege ones default to **dev mode** (no API key) for ergonomics;
-`filesystem`, `termux`, `media`, `sqlite`, `github`, `sms` and
-`automation` refuse to listen without a key. The moment the listener can
+`filesystem`, `termux`, `media`, `sqlite`, `github`, `sms`,
+`automation` and `calendar` refuse to listen without a key. The moment the listener can
 be reached from anything other than the local device, you need:
 
 - a strong `DROIDMCP_API_KEY` (or per-server `DROIDMCP_<NAME>_KEY`),
