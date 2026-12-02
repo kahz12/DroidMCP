@@ -122,11 +122,11 @@ func parseEndpoint(raw string) (*url.URL, error) {
 // its devices, whose traffic WireGuard already encrypts.
 var cgnat = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
-// isLocalHost reports whether host is loopback, on a private network or in
-// the CGNAT range, where a plain-http CalDAV server (Radicale on the LAN or the
-// tailnet, say) is acceptable — the same ranges mcp-llm-proxy and mcp-network
-// count as local. A name is resolved; it counts as local only if every address
-// it has is.
+// isLocalHost reports whether host is loopback, link-local, private or in the
+// CGNAT range, where a plain-http CalDAV server (Radicale on the LAN or the
+// tailnet, say) is acceptable; mcp-llm-proxy and mcp-network count these
+// ranges as local too. A name is resolved; it counts as local only if every
+// address it has is.
 func isLocalHost(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
@@ -182,32 +182,39 @@ func (c *davHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	if c.username != "" {
 		req.SetBasicAuth(c.username, c.password)
 	}
-	resp, err := c.client.Do(req)
+	// gosec's taint analysis sees a caller-built request reach Do. Its host
+	// is always the one in DROIDMCP_CALDAV_URL: go-webdav resolves every path
+	// against it, tool arguments only supply paths (checked by
+	// resolveCalendar and eventCalendar), and newHTTPClient refuses redirects
+	// to another host.
+	resp, err := c.client.Do(req) // #nosec G704 -- host set by DROIDMCP_CALDAV_URL, see above
 	if err != nil {
 		return nil, err
 	}
 	if s, ok := req.Context().Value(statusKey{}).(*statusRecorder); ok {
 		s.code = resp.StatusCode
 	}
-	resp.Body = &cappedBody{ReadCloser: resp.Body, remaining: maxResponseBytes}
+	resp.Body = &cappedBody{ReadCloser: resp.Body, remaining: maxResponseBytes + 1}
 	return resp, nil
 }
 
-// cappedBody fails a read once more than maxResponseBytes have been read.
+// cappedBody fails the read that takes a body past maxResponseBytes. It
+// allows one byte more than the cap, so a body of exactly the cap still ends
+// in io.EOF while a longer one fails as soon as that extra byte arrives.
 type cappedBody struct {
 	io.ReadCloser
-	remaining int64
+	remaining int64 // maxResponseBytes + 1 minus what has been read
 }
 
 func (b *cappedBody) Read(p []byte) (int, error) {
-	if b.remaining <= 0 {
-		return 0, errResponseTooLarge
-	}
 	if int64(len(p)) > b.remaining {
 		p = p[:b.remaining]
 	}
 	n, err := b.ReadCloser.Read(p)
 	b.remaining -= int64(n)
+	if b.remaining <= 0 {
+		return 0, errResponseTooLarge
+	}
 	return n, err
 }
 
@@ -327,7 +334,7 @@ func (s *service) resolveCalendar(ctx context.Context, ref string) (caldav.Calen
 	if c, err := pickCalendar(cals, ref); err == nil || !isNotFound(err) {
 		return c, err
 	}
-	// The calendar may be new since the list was cached.
+	// The calendar may have been created after the list was cached.
 	if cals, err = s.calendars(ctx, true); err != nil {
 		return caldav.Calendar{}, err
 	}

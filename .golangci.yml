@@ -41,10 +41,12 @@ linters:
         - G115
         # G204 (subprocess launched with a variable) describes what these
         # servers are for: mcp-termux's run_command starts the programs in
-        # DROIDMCP_TERMUX_ALLOWLIST, and the other servers start binaries whose
-        # names are hard-coded (the termux-* wrappers, ffmpeg, exiftool,
-        # tracepath or traceroute) with validated arguments. Nothing goes
-        # through a shell.
+        # DROIDMCP_TERMUX_ALLOWLIST, mcp-automation the ones in
+        # DROIDMCP_AUTOMATION_ALLOWLIST, and the other servers start binaries
+        # whose names are hard-coded (the termux-* wrappers, pkg, settings,
+        # getprop, tracepath or traceroute) or set by the operator (ffmpeg and
+        # exiftool through DROIDMCP_MEDIA_*), with validated arguments. Nothing
+        # goes through a system shell.
         - G204
         # G301 (dir perms) / G306 (file perms) want 0750/0600. The filesystem
         # MCP writes user-visible content, where 0755/0644 is the expected
@@ -71,20 +73,6 @@ linters:
       - path: cmd/filesystem/owner_.*\.go
         linters:
           - unused
-      # G101 matches the name of the environment variable that holds the CalDAV
-      # password (envPassword = "DROIDMCP_CALDAV_PASSWORD"), not a password.
-      - path: cmd/calendar/main\.go
-        linters:
-          - gosec
-        text: G101
-      # G704 flags the request go-webdav sends through davHTTPClient. Its host
-      # is always the one in DROIDMCP_CALDAV_URL, which the operator sets: tool
-      # arguments only supply paths (checked by resolveCalendar and
-      # eventCalendar), and a redirect to another host is refused.
-      - path: cmd/calendar/client\.go
-        linters:
-          - gosec
-        text: G704
 
 issues:
   max-issues-per-linter: 0

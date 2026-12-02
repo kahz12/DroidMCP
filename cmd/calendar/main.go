@@ -31,7 +31,7 @@ import (
 const (
 	envURL      = "DROIDMCP_CALDAV_URL"
 	envUsername = "DROIDMCP_CALDAV_USERNAME"
-	envPassword = "DROIDMCP_CALDAV_PASSWORD"
+	envPassword = "DROIDMCP_CALDAV_PASSWORD" // #nosec G101 -- the variable's name, not a password
 	envDefault  = "DROIDMCP_CALENDAR_DEFAULT"
 	envTZ       = "DROIDMCP_CALENDAR_TZ"
 
