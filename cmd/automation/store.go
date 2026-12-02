@@ -53,8 +53,9 @@ func (r runRecord) ok() bool {
 	return r.ExitCode == 0 && !r.TimedOut && !r.Cancelled && r.Error == ""
 }
 
-// storeVersion is the layout saveLocked writes. Version 1 kept every task's
-// history inside the tasks file; openStore moves it into the history files.
+// storeVersion is the layout saveLocked writes: tasks only, each task's
+// history in a file of its own. A version 1 file holds every task's history
+// inline as well; openStore moves it into the history files.
 const storeVersion = 2
 
 // storeFile is the on-disk layout of the tasks file. History is only read, from
@@ -68,8 +69,9 @@ type storeFile struct {
 // store keeps the tasks in one JSON file and each task's run history in a file
 // of its own under histDir, every file rewritten atomically. The tasks file
 // changes only when a task is added or removed; a finished run rewrites only
-// its own task's history, which is capped per task with its output trimmed,
-// so a run costs a few KiB on disk however many tasks there are.
+// its own task's history. That file is bounded (historyPerTask runs, each
+// stream trimmed to storedOutputBytes), so what a run writes does not grow
+// with the number of tasks.
 type store struct {
 	path    string
 	histDir string
@@ -162,7 +164,7 @@ func openStore(path string, loc *time.Location, now time.Time) (*store, error) {
 	return s, nil
 }
 
-// migrate moves the history a version 1 file kept inline into the history
+// migrate moves the history a version 1 file holds inline into the history
 // files, then rewrites the tasks file without it. A history file already
 // present wins: it can only be newer.
 func (s *store) migrate(inline map[string][]runRecord) error {

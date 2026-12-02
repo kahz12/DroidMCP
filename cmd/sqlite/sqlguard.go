@@ -76,7 +76,7 @@ func rejectFileAccessSQL(sqlText string) error {
 			if first == "" {
 				// A quoted token cannot be a keyword; mark the statement as
 				// started so a later ATTACH in the same statement is not
-				// mistaken for its first word.
+				// taken for its first word.
 				first = "\x00"
 			}
 		case c == '[':

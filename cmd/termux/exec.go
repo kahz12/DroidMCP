@@ -176,7 +176,8 @@ func allowlistCheck(command string) error {
 }
 
 // sameFile reports whether a and b name the same existing file, following
-// symlinks (on Termux /usr/bin may be reached through a link).
+// symlinks: in Termux, ls, uname and the other coreutils programs are links to
+// one coreutils binary, and a path may also go through a linked directory.
 func sameFile(a, b string) bool {
 	ai, err := os.Stat(a)
 	if err != nil {

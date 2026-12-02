@@ -417,7 +417,7 @@ DROIDMCP_PORT=3000 droidmcp-filesystem
 
 ```bash
 curl -fsS http://localhost:3000/healthz
-# {"status":"ok","server":"mcp-filesystem","version":"v0.4.1"}
+# {"status":"ok","server":"mcp-filesystem","version":"v0.4.2"}
 ```
 
 ## Configuration

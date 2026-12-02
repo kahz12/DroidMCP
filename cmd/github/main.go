@@ -145,10 +145,10 @@ func githubError(err error) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultError(err.Error()), nil
 }
 
-// withRateLimit reads X-RateLimit-* headers off a successful response so the
-// agent can decide whether to keep going. It is purely informational; the
-// retry transport handles the wire-level cases. The shape is exposed in JSON
-// payloads under the "_rate_limit" key.
+// rateInfo is the X-RateLimit-* state of a successful response (rateOf reads
+// it), returned in list and search payloads under "_rate_limit" so the agent
+// can decide whether to keep going. It is purely informational; the retry
+// transport handles the wire-level cases.
 type rateInfo struct {
 	Limit     int       `json:"limit"`
 	Remaining int       `json:"remaining"`
@@ -166,7 +166,7 @@ func rateOf(resp *github.Response) *rateInfo {
 	}
 }
 
-// notFound returns true if err is an *http.StatusNotFound from GitHub.
+// notFound reports whether err is a GitHub API error with status 404.
 func notFound(err error) bool {
 	var er *github.ErrorResponse
 	return errors.As(err, &er) && er.Response != nil && er.Response.StatusCode == http.StatusNotFound

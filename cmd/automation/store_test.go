@@ -255,7 +255,7 @@ func TestAppendRunWritesOnlyItsHistory(t *testing.T) {
 	}
 }
 
-// A version 1 store kept every history inline; opening it moves them into the
+// A version 1 store holds every history inline; opening it moves them into the
 // history files and drops them from the tasks file.
 func TestOpenStoreMovesInlineHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.json")

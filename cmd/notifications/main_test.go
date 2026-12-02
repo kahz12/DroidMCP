@@ -220,7 +220,7 @@ func TestDismissNotification(t *testing.T) {
 		t.Errorf("got %+v, want dismissed=true id=42", out)
 	}
 	// The id must be passed after a "--" separator so getopts in the wrapper
-	// cannot mistake a leading-dash id for an option.
+	// reads a leading-dash id as the id, not as an option.
 	if argv := readArgs(); !strings.Contains(argv, "--\n42") {
 		t.Errorf("id should be guarded by a -- separator: %q", argv)
 	}

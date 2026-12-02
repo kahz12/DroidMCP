@@ -52,8 +52,8 @@ func mustCall(t *testing.T, h func(context.Context, mcp.CallToolRequest) (*mcp.C
 	return res
 }
 
-// fakeBin writes an executable shell script named `name` into dir and prepends
-// dir to PATH (once per test via t.Setenv in fakeBinDir).
+// fakeBin writes an executable shell script named `name` into dir, a directory
+// fakeBinDir has already put first on PATH.
 func fakeBin(t *testing.T, dir, name, script string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {

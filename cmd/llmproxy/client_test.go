@@ -238,7 +238,7 @@ func TestClientUnreachableDaemonSuggestsOllamaServe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse test server url: %v", err)
 	}
-	srv.Close() // nothing is listening on that port any more
+	srv.Close() // leaves the port with no listener
 
 	c := newClient(base, false)
 	err = c.get(context.Background(), "/api/tags", nil)

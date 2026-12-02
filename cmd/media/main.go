@@ -220,9 +220,10 @@ func handleListMedia(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 		errStop := errors.New("stop: max_results reached")
 		walkErr := filepath.WalkDir(base, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
-				// A base directory that cannot be read is the caller's mistake
-				// and must say so; below it, skip entries we cannot stat
-				// (permission, race).
+				// A base directory that cannot be read (a name that does not
+				// exist, a file) is reported to the caller; below it, entries
+				// we cannot stat (permission, a concurrent delete) are
+				// skipped.
 				if p == base {
 					return walkErr
 				}

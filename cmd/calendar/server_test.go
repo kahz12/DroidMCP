@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -650,10 +651,38 @@ func TestBasicAuthIsSent(t *testing.T) {
 	}
 }
 
+// A body of exactly the cap is read to the end; one byte more fails.
 func TestCappedBody(t *testing.T) {
-	body := &cappedBody{ReadCloser: http.NoBody, remaining: 0}
-	if _, err := body.Read(make([]byte, 1)); err != errResponseTooLarge {
-		t.Fatalf("got %v", err)
+	const max = 8
+	read := func(n int) error {
+		body := &cappedBody{ReadCloser: io.NopCloser(strings.NewReader(strings.Repeat("x", n))), remaining: max + 1}
+		_, err := io.ReadAll(body)
+		return err
+	}
+	if err := read(max); err != nil {
+		t.Errorf("a body of exactly the cap: %v", err)
+	}
+	if err := read(max + 1); err != errResponseTooLarge {
+		t.Errorf("a body over the cap: got %v, want errResponseTooLarge", err)
+	}
+}
+
+// The URL of one calendar, as calendar apps show it, works as
+// DROIDMCP_CALDAV_URL too.
+func TestCalendarURLAsEndpoint(t *testing.T) {
+	b := newMemBackend()
+	srv := httptest.NewServer(&caldav.Handler{Backend: b})
+	defer srv.Close()
+	s, err := newService(serviceConfig{URL: srv.URL + workPath, Location: madrid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cals, err := s.calendars(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pickCalendar(cals, "Work"); err != nil {
+		t.Fatalf("calendars found from a calendar URL: %v (%s)", err, describeCalendars(cals))
 	}
 }
 

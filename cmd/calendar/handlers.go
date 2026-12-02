@@ -555,8 +555,8 @@ func handleDeleteEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		}
 		return toolError(ctx, fmt.Errorf("delete the event: %w", err))
 	}
-	// Read it back: the deletion is confirmed only once the server no longer
-	// has the event.
+	// Read it back: the deletion counts as confirmed only when the server
+	// answers 404 (or 410) for the event's path.
 	out := map[string]any{"deleted": true, "id": id, "summary": summary, "calendar": calendarName(cal), "series": recurring}
 	vctx, vstatus := withStatus(ctx)
 	if _, err := svc.client.GetCalendarObject(vctx, id); err == nil {

@@ -474,7 +474,7 @@ sha256sum -c SHA256SUMS --ignore-missing   # droidmcp-filesystem: OK
 
 `cosign` is a Go program (`go install github.com/sigstore/cosign/v3/cmd/cosign@latest`);
 verification fetches Sigstore's public trust root, so it needs network
-access. Pin `@refs/tags/v0.4.1` instead of the `@refs/tags/v` prefix to
+access. Pin `@refs/tags/v0.4.2` instead of the `@refs/tags/v` prefix to
 accept exactly one release.
 
 Releases up to v0.4.0 ship the signature and the certificate as two

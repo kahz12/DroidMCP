@@ -45,7 +45,7 @@ const permissionHint = "grant it to the Termux:API app in Android Settings → A
 // string — and returns the message a tool should fail with: the command, the
 // API's message and, for a permission error, where to grant it. A result
 // object, an array, an object with other fields or plain text is not an error
-// document, so a real result is never mistaken for one.
+// document, so a real result is never taken for one.
 func Failure(command, stdout string) (string, bool) {
 	s := strings.TrimSpace(stdout)
 	if !strings.HasPrefix(s, "{") {

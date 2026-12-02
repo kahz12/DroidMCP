@@ -88,9 +88,11 @@ var safeClient = &http.Client{
 // for a fresh cache instead of bleeding state between cases.
 var fetchCache = newLRUCache(cacheDefaultMax, cacheDefaultTTL)
 
-// fetch runs the SSRF guard, executes the HTTP request, enforces the body cap,
-// and retries until WaitSelector matches if requested. The returned
-// cachedResponse is also what we store in the cache.
+// fetch validates the URL against the SSRF policy, answers from the cache when
+// it can, and otherwise fetches the page: shared with identical calls in
+// progress for a plain fetch (fetchShared), or retried until WaitSelector
+// matches (fetchNetwork). Every caller gets its own copy of the response,
+// never the cached entry itself.
 func fetch(ctx context.Context, opts fetchOptions) (*cachedResponse, error) {
 	opts.normalize()
 	if err := validateURL(opts.URL); err != nil {

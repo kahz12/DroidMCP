@@ -50,8 +50,9 @@ const authHeader = "X-DroidMCP-Key"
 // suggest `openssl rand -base64 32`, which yields 44 characters.
 const minKeyLength = 16
 
-// Env keys for optional TLS support. Both must be set to a readable cert/key
-// pair; otherwise the server falls back to plain HTTP on 127.0.0.1.
+// Env keys for optional TLS support. With both set the listener serves TLS
+// with that cert/key pair (one that cannot be loaded stops the server); with
+// either unset it serves plain HTTP on 127.0.0.1.
 const (
 	envTLSCert = "DROIDMCP_TLS_CERT"
 	envTLSKey  = "DROIDMCP_TLS_KEY"
@@ -131,8 +132,8 @@ func (s *DroidServer) Serve(cfg *config.Config) error {
 
 // disableTools unregisters the tools listed in DROIDMCP_<SERVER>_DISABLED_TOOLS
 // so clients can neither list nor call them. An unknown name is an error rather
-// than a no-op: a typo would otherwise leave enabled the very tool the operator
-// meant to switch off.
+// than a no-op: a misspelled name would otherwise leave enabled the very tool
+// the operator meant to switch off.
 func (s *DroidServer) disableTools(cfg *config.Config) error {
 	if len(cfg.DisabledTools) == 0 {
 		return nil
@@ -218,8 +219,9 @@ func (s *DroidServer) serveHTTP(port int) error {
 			"addr", addr, "url", baseURL+streamablePath, "sse_url", baseURL+"/sse", "auth", "enabled", "tls", useTLS)
 	}
 
-	// Wait for SIGINT/SIGTERM in a separate goroutine and trigger a graceful
-	// shutdown so in-flight handlers can finish (within shutdownGrace).
+	// Serve in a separate goroutine and wait here for SIGINT/SIGTERM, then
+	// shut down gracefully so in-flight handlers can finish (within
+	// shutdownGrace).
 	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 

@@ -152,8 +152,10 @@ var windowsZones = map[string]string{
 // tzidLocation resolves a TZID parameter. Besides IANA names it accepts the
 // prefixed forms some clients write ("/mozilla.org/20050126_1/Europe/Madrid",
 // "/freeassociation.sourceforge.net/Europe/Madrid") and common Windows names.
-// A TZID none of that resolves is read in fallback, the server's zone: the
-// VTIMEZONE rules that define it are not evaluated.
+// A TZID none of that resolves gives fallback: the reading code passes the
+// server's zone, so the time is read as local, and setTimes passes nil to
+// learn that the zone is unknown. The VTIMEZONE rules that may define such a
+// zone are not evaluated.
 func tzidLocation(tzid string, fallback *time.Location) *time.Location {
 	if loc, err := time.LoadLocation(tzid); err == nil {
 		return loc

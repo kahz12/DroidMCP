@@ -2,9 +2,10 @@
 // DroidMCP follows a 12-factor approach: every knob is an environment variable
 // prefixed with DROIDMCP_. This package owns only the values every server
 // shares — Port, Root, Transport, the disabled-tools list and the rate limits —
-// and validates them at startup. Server-specific variables (e.g. DROIDMCP_TERMUX_ALLOWLIST,
-// DROIDMCP_NETWORK_DB) are read directly with os.Getenv at their point of use,
-// keeping a single, predictable configuration idiom across the codebase.
+// and validates them at startup. Server-specific variables (e.g.
+// DROIDMCP_TERMUX_ALLOWLIST, DROIDMCP_NETWORK_DB) are read directly with
+// os.Getenv at their point of use, keeping a single, predictable configuration
+// idiom across the codebase.
 package config
 
 import (
@@ -31,8 +32,8 @@ const (
 
 // defaultPorts gives every server its own DROIDMCP_PORT default, so several can
 // run side by side without any port configuration. The keys are the names each
-// cmd/<name> passes to LoadConfig; keep the table in README.md and
-// docs/usage.md in sync.
+// cmd/<name> passes to LoadConfig; keep the port tables in README.md,
+// README.es.md, docs/usage.md and docs/usage.es.md in sync.
 var defaultPorts = map[string]int{
 	"filesystem":    3000,
 	"github":        3001,

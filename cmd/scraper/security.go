@@ -1,6 +1,7 @@
-// SSRF guard for the scraper. Every outbound request is gated twice: once at
-// argument-parse time (validateURL on the user-provided URL) and once at dial
-// time (the safe transport's DialContext re-resolves the host). The double
+// SSRF guard for the scraper. Every outbound request is gated twice: once
+// before it is sent (validateURL on the user-provided URL and on every
+// redirect target) and once at dial time (safeDialControl checks the concrete
+// IP the socket is about to connect to). The double
 // check matters because a hostname that looked public when we accepted the
 // request can rebind to 127.0.0.1 between then and the actual TCP dial, and
 // because a 30x can redirect us to an internal address after the first hop.
@@ -33,8 +34,9 @@ func allowPrivateNetworks() bool {
 }
 
 // validateURL parses raw and rejects anything that is not http/https or that
-// resolves to a non-public address. Called before each fetch attempt so a
-// bogus argument never even hits the network.
+// resolves to a non-public address. fetch calls it before anything is sent,
+// and safeCheckRedirect for every redirect target, so a bogus argument never
+// even hits the network.
 func validateURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {

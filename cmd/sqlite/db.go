@@ -28,10 +28,11 @@ const (
 // dbCache memoizes one connection pool per database file and mode, so
 // repeated tool calls reuse it instead of reopening the file each time. Each
 // entry remembers which file it opened: SQLite keeps the open inode, so after
-// the file is deleted or replaced the pool would go on reading and writing a
-// file no longer at that path, and getDB opens a fresh one instead. A server
-// works with a handful of databases and each pool holds a single connection,
-// so the cache stays small for the life of the process.
+// the file is deleted or replaced the pool would go on reading and writing
+// that inode rather than whatever file is at the path, and getDB opens a
+// fresh pool instead. A server works with a handful of databases and each
+// pool holds a single connection, so the cache stays small for the life of
+// the process.
 var (
 	dbMu    sync.Mutex
 	dbCache = map[string]cachedDB{}
@@ -115,9 +116,9 @@ func dbCacheKey(absPath string, readOnly bool) string {
 // dbForQuery resolves a root-relative database path that must already exist and
 // returns its connection pool. readOnly selects the mode=ro pool for the read
 // tools; execute passes false for the read-write pool. Only open_db is allowed
-// to create databases; the read/write tools refuse a missing file so a typo does
-// not silently leave an empty database behind. On failure it returns an error
-// tool result ready to be returned to the caller.
+// to create databases; the read/write tools refuse a missing file so a
+// misspelled path fails instead of leaving an empty database behind. On
+// failure it returns an error tool result ready to be returned to the caller.
 func dbForQuery(rel string, readOnly bool) (*sql.DB, *mcp.CallToolResult) {
 	abs, err := securePath(rel)
 	if err != nil {

@@ -5,8 +5,8 @@
 // actually ends the call on time.
 //
 // That sequence matters because the Termux:API scripts do not exec their
-// helper: termux-clipboard-get and friends start /usr/libexec/termux-api as a
-// child, which inherits stdout. Killing only the script leaves the helper
+// helper: termux-clipboard-get and friends start $PREFIX/libexec/termux-api as
+// a child, which inherits stdout. Killing only the script leaves the helper
 // holding the pipe, and Wait blocks until it exits — minutes, or never, when
 // Termux:API is waiting on a permission. So every child gets its own process
 // group, a timeout or cancellation sends SIGTERM to the whole group, and

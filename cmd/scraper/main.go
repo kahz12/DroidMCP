@@ -41,7 +41,8 @@ func main() {
 }
 
 func registerTools(s *core.DroidServer) {
-	// Common option set: headers, user_agent, timeout_seconds, no_cache.
+	// Options every tool shares: headers, user_agent, timeout_seconds,
+	// no_cache and the wait_selector retry knobs.
 	commonOpts := []mcp.ToolOption{
 		mcp.WithObject("headers", mcp.Description("Optional map of request header name -> value")),
 		mcp.WithString("user_agent", mcp.Description("Override the User-Agent header for this request")),
@@ -108,8 +109,7 @@ func registerTools(s *core.DroidServer) {
 	), handleSearchInPage)
 }
 
-// fetchResultJSON is the wire format for fetch_page (and the source of the
-// _meta block that the structured tools embed).
+// fetchResultJSON is the wire format for fetch_page.
 type fetchResultJSON struct {
 	URL       string            `json:"url"`
 	Status    int               `json:"status"`
@@ -510,8 +510,8 @@ func handleSearchInPage(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 }
 
 // parseFetchOptions extracts the shared fetch knobs (headers, user_agent,
-// timeout, wait_selector, no_cache) from an MCP request and returns
-// fetchOptions ready to hand to fetch().
+// timeout, no_cache, wait_selector and its attempts and interval) from an MCP
+// request and returns fetchOptions ready to hand to fetch().
 func parseFetchOptions(req mcp.CallToolRequest) (fetchOptions, error) {
 	rawURL, err := req.RequireString("url")
 	if err != nil {

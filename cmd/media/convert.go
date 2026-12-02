@@ -34,7 +34,8 @@ var (
 
 // preflight validates a source/destination pair for the transform tools:
 // both resolve safely under root, name different files, the source exists as a
-// file, and the destination's parent directory is created. On failure it
+// regular file, the destination holds no printf-style pattern, and the
+// destination's parent directory is created. On failure it
 // returns a ready error result; on success errResult is nil.
 func preflight(srcRel, dstRel string) (src, dst string, errResult *mcp.CallToolResult) {
 	src, err := securePath(srcRel)

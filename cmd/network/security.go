@@ -1,8 +1,8 @@
 // Network-target policy for the scanner. By default we refuse anything outside
 // the private ranges isPrivateIP lists (RFC1918, loopback, link-local, IPv6 ULA
 // and CGNAT), because scanning the open internet from a user's phone is at best
-// impolite and in some jurisdictions illegal. Operators that genuinely need to scan a public
-// target opt in via DROIDMCP_NETWORK_ALLOW_PUBLIC=1.
+// impolite and in some jurisdictions illegal. Operators that genuinely need to
+// scan a public target opt in via DROIDMCP_NETWORK_ALLOW_PUBLIC=1.
 package main
 
 import (

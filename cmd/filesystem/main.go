@@ -27,9 +27,9 @@ import (
 
 var cfg *config.Config
 
-// defaultMaxReadBytes bounds how many bytes a single read_file call buffers in
-// memory, so a huge file cannot OOM the process. Callers can page past it with
-// offset/length.
+// defaultMaxReadBytes bounds how many bytes a single read_file or
+// read_file_lines call buffers in memory, so a huge file cannot OOM the
+// process. Callers page past it with offset/length or a narrower line range.
 const defaultMaxReadBytes = 10 * 1024 * 1024 // 10 MiB
 
 // maxReadBytes is the active read cap. It is a package var (set once in main
@@ -59,9 +59,10 @@ func main() {
 	}
 
 	// An explicit DROIDMCP_ROOT is mandatory. The shared config defaults ROOT to
-	// "/", which would expose the entire device; the filesystem server is the
-	// only one that acts on ROOT, so it fail-fasts here rather than silently
-	// granting whole-filesystem access. An empty value is treated as unset.
+	// "/", which would expose the entire device, so this server (like
+	// mcp-media and mcp-sqlite, the others that act on ROOT) fail-fasts here
+	// rather than silently granting whole-filesystem access. An empty value is
+	// treated as unset.
 	if os.Getenv("DROIDMCP_ROOT") == "" {
 		logger.Log.Error("mcp-filesystem requires DROIDMCP_ROOT to be set to the directory it may access. Refusing to start (the default of \"/\" would expose the whole device).")
 		os.Exit(1)
@@ -468,9 +469,10 @@ func handleSearchFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 			return ctx.Err()
 		}
 		if err != nil {
-			// A search root that cannot be read is the caller's mistake (a
-			// typo, a file) and must say so; below it, skip what cannot be
-			// read (permissions) and keep searching.
+			// A search root that cannot be read (a name that does not
+			// exist, a file) is reported to the caller; below it, entries
+			// that cannot be read (permissions) are skipped and the search
+			// goes on.
 			if path == searchRoot {
 				return err
 			}

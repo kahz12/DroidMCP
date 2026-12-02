@@ -3,6 +3,101 @@
 Notable changes to DroidMCP. Versions follow the git tags; each tagged release
 ships one ARM64 binary per server plus a cosign-signed `SHA256SUMS`.
 
+## [0.4.2] — 2026-12-01
+
+A new server, `mcp-calendar`, and the fixes from a review of the whole
+codebase, all tested on a real device (Android 15, Termux): the native test
+suite, and the release binaries against the real Termux:API.
+
+### Added
+
+- **`mcp-calendar`** (port `3014`): calendar events on a CalDAV account —
+  Nextcloud, Radicale, Baïkal, iCloud, Fastmail — the same account the phone's
+  calendar syncs with through DAVx⁵ or the provider's app, so an event created
+  here appears on the phone at its next sync. Tools: `list_calendars`,
+  `list_events`, `create_event`, `update_event`, `delete_event` and
+  `check_availability`. Recurring events are expanded on the device (`RRULE`,
+  `RDATE`, comma-separated `EXDATE`, changed occurrences), so results do not
+  depend on the server. Changes and deletions are conditional on the event's
+  ETag, so an edit made on the phone in between is never overwritten.
+  Configured with `DROIDMCP_CALDAV_URL`, `DROIDMCP_CALDAV_USERNAME` and
+  `DROIDMCP_CALDAV_PASSWORD`; there is no dev mode, plain `http` is accepted
+  only on loopback, private and CGNAT/Tailscale addresses, and redirects to
+  another host are not followed. Google Calendar is not supported: its CalDAV
+  requires OAuth. See the [usage guide](docs/usage.md#mcp-calendar).
+
+### Security
+
+- `mcp-termux`'s allowlist matched a path by its basename: with `ls` allowed,
+  any executable file named `ls`, anywhere, could be run. A path is now allowed
+  only when it is listed itself or when it is the file a listed name resolves
+  to in the server's `PATH`; relative paths are refused.
+- `mcp-sqlite` passed database paths to the driver as plain file names, and the
+  driver reads parameters after a `?`: `db: "x?y.db"` opened `x`, a path the
+  symlink check never saw. Paths now reach SQLite as escaped `file:` URIs.
+- `mcp-scraper` followed `HTTP_PROXY`/`HTTPS_PROXY`. Through a proxy the
+  dial-time SSRF check saw the proxy instead of the target (and refused a
+  local proxy outright). The variables are now ignored.
+- API keys are compared as SHA-256 digests, so the comparison time no longer
+  depends on the key's length.
+
+### Fixed
+
+- `mcp-sqlite`: after a database file was deleted or replaced, the cached
+  connection kept using the old file. `open_db` answered `created: true`
+  without creating anything, and every other tool asked to call `open_db`,
+  until the server was restarted.
+- `read_file_lines` ignored `DROIDMCP_MAX_READ_BYTES` and returned files of
+  any size.
+- A FIFO under the root blocked `read_file`, `read_file_lines`, `copy_file`,
+  `get_metadata`, the ffmpeg tools and the SQLite tools forever; anything but
+  a regular file is now refused.
+- `copy_file` failed on a read-only directory, leaving an empty copy behind.
+- `search_files` and recursive `list_media` answered "no matches" for a
+  directory that does not exist.
+- `mcp-clipboard` did not enforce its timeout while Termux:API's helper kept
+  running. Every server now runs external programs in their own process group
+  and stops the whole group on timeout: a stuck Termux:API call, such as
+  `list_notifications` without Notification Access, returns on time and leaves
+  no process behind.
+- `check_ports` reported ports it had no time to probe as closed; they are now
+  `unchecked`, with a `note`. A `scan_network` cut short by its timeout keeps
+  its MAC addresses and its "capped" note.
+- `mcp-github` waited one more backoff after its last failed retry, and sent
+  missing dates as `0001-01-01T00:00:00Z`.
+- `termux_location` accepted `request: "updates"`, which never returns.
+  `termux_sms_send` had no body limit; it has `send_sms`'s 4000 characters.
+- `search_sms` with `limit: 0` used 10 messages instead of 100.
+
+### Changed
+
+- `mcp-automation` keeps each task's run history in its own file, under a
+  `-history` directory beside the task store, and no longer rewrites the store
+  on every scheduler tick: a finished run rewrites only its own task's history.
+- `mcp-scraper` sends a single request for concurrent calls on the same page.
+- `mcp-github` and `mcp-scraper` return compact JSON, like the other servers.
+- The `list_notifications` timeout error and the troubleshooting guide explain
+  the restricted-settings block of Android 13 and later: a Termux:API installed
+  by opening its APK file gets no Notification Access until *Allow restricted
+  settings* is used in its app info.
+- Shared code that every server had its own copy of — running external
+  programs, the Termux:API checks, JSON results — lives in `internal/`.
+- New dependencies, for `mcp-calendar`: `emersion/go-webdav`, `emersion/go-ical`
+  and `teambition/rrule-go`.
+
+### Upgrading
+
+- **`DROIDMCP_TERMUX_ALLOWLIST`**: an entry with a relative path (`bin/tool`)
+  now stops the server at startup; list a command name or an absolute path. A
+  call naming a path that is not the listed program — `/system/bin/ls` when
+  `ls` resolves to Termux's — is refused; call it by name, or list that path.
+- **`mcp-scraper` behind a proxy**: `HTTP_PROXY` and `HTTPS_PROXY` no longer
+  apply.
+- **`mcp-automation`** moves the run history out of the task store the first
+  time it starts. Going back to v0.4.1 afterwards keeps the tasks but not
+  their history.
+- **`check_ports`** results gain the `unchecked` and `note` fields.
+
 ## [0.4.1] — 2026-11-11
 
 Security and correctness fixes found by govulncheck and by running every
@@ -209,5 +304,6 @@ server on a real device (Android 15, Termux) with an MCP client.
 [v0.1.0](https://github.com/kahz12/DroidMCP/releases/tag/v0.1.0) are described
 on their GitHub release pages.
 
+[0.4.2]: https://github.com/kahz12/DroidMCP/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/kahz12/DroidMCP/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kahz12/DroidMCP/compare/v0.3.0...v0.4.0

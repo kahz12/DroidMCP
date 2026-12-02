@@ -1,5 +1,6 @@
 // Retry transport: wraps an underlying RoundTripper to retry transient
-// failures (5xx, 429 with Retry-After) using exponential backoff. Secondary
+// failures (network errors, 5xx and 429) with exponential backoff, or after
+// the delay a Retry-After header asks for. Secondary
 // rate-limit errors that the go-github client surfaces as
 // *github.AbuseRateLimitError are handled at the call site (the body has
 // already been consumed by then), so this layer focuses on wire-level retries.
