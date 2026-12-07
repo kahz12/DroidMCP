@@ -13,7 +13,7 @@ hands on an Android device. No Node.js, no Python, no runtime to install.
 [![Platform](https://img.shields.io/badge/Android%20%C2%B7%20Termux-ARM64-3DDC84?style=flat-square&logo=android&logoColor=white)](https://termux.dev)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[English](README.md) · [Español](README.es.md) · [Usage Guide](docs/usage.md) · [Security](docs/security.md) · [Roadmap](ROADMAP.md)
+[English](README.md) · [Español](docs/README.es.md) · [Usage Guide](docs/usage.md) · [Security](docs/security.md)
 
 </div>
 
@@ -518,7 +518,7 @@ internal/           core — shared server (Streamable HTTP · SSE · stdio) ·
                     proc (running external programs) · phone (SMS rules) ·
                     dnsconf (DNS on Android) · localtz (Android time zone) ·
                     termuxapi (Termux:API wrappers) · buildinfo
-docs/               usage guide (EN/ES) · security · Termux setup
+docs/               Spanish README · usage guide (EN/ES) · security · Termux setup · contributing
 scripts/            reproducible ARM64 cross-build
 ```
 
@@ -532,9 +532,8 @@ Built with Go 1.26 on [mark3labs/mcp-go](https://github.com/mark3labs/mcp-go),
 ARM64 target on every change; tagged releases are built reproducibly and
 signed. Changes per release are in [CHANGELOG.md](CHANGELOG.md).
 
-Contributions are welcome — read [CONTRIBUTING.md](CONTRIBUTING.md) and check
-[ROADMAP.md](ROADMAP.md) for planned work. Report vulnerabilities privately, as
-described in [SECURITY.md](SECURITY.md).
+Contributions are welcome — read [CONTRIBUTING.md](docs/CONTRIBUTING.md).
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

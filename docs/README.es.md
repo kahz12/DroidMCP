@@ -9,11 +9,11 @@ manos sobre un dispositivo Android. Sin Node.js, sin Python, sin runtime que ins
 
 [![CI](https://img.shields.io/github/actions/workflow/status/kahz12/DroidMCP/build.yml?branch=main&style=flat-square&label=CI)](https://github.com/kahz12/DroidMCP/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/kahz12/DroidMCP?style=flat-square)](https://github.com/kahz12/DroidMCP/releases/latest)
-[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white)](../go.mod)
 [![Platform](https://img.shields.io/badge/Android%20%C2%B7%20Termux-ARM64-3DDC84?style=flat-square&logo=android&logoColor=white)](https://termux.dev)
-[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](../LICENSE)
 
-[English](README.md) · [Español](README.es.md) · [Guía de uso](docs/usage.es.md) · [Seguridad](docs/security.md) · [Roadmap](ROADMAP.md)
+[English](../README.md) · [Español](README.es.md) · [Guía de uso](usage.es.md) · [Seguridad](security.md)
 
 </div>
 
@@ -57,8 +57,8 @@ incorrecta, path traversal, un comando fuera de la allowlist, `LD_PRELOAD`,
 SSRF a loopback, `ATTACH` en SQL y un permiso que Termux:API no tiene.
 
 <p align="center">
-  <img src="docs/images/demo-tools.png" width="400" align="top" alt="Termux en Android: siete servidores DroidMCP responden ok a su health check y luego un cliente MCP llama a get_battery, run_command (uname), extract_metadata sobre example.com, escribe y lee un archivo, consulta SQLite y convierte una imagen con ffmpeg, todo con éxito">
-  <img src="docs/images/demo-security.png" width="400" align="top" alt="Termux en Android: mcp-sms sin key, mcp-termux sin allowlist y mcp-filesystem con DROIDMCP_ROOT=/ se niegan a arrancar; una API key incorrecta, path traversal, un comando no permitido, LD_PRELOAD, una petición a loopback, ATTACH en SQL y list_sms sin el permiso READ_SMS se rechazan con un error claro">
+  <img src="images/demo-tools.png" width="400" align="top" alt="Termux en Android: siete servidores DroidMCP responden ok a su health check y luego un cliente MCP llama a get_battery, run_command (uname), extract_metadata sobre example.com, escribe y lee un archivo, consulta SQLite y convierte una imagen con ffmpeg, todo con éxito">
+  <img src="images/demo-security.png" width="400" align="top" alt="Termux en Android: mcp-sms sin key, mcp-termux sin allowlist y mcp-filesystem con DROIDMCP_ROOT=/ se niegan a arrancar; una API key incorrecta, path traversal, un comando no permitido, LD_PRELOAD, una petición a loopback, ATTACH en SQL y list_sms sin el permiso READ_SMS se rechazan con un error claro">
 </p>
 
 ## Servidores
@@ -82,7 +82,7 @@ SSRF a loopback, `ATTACH` en SQL y un permiso que Termux:API no tiene.
 | `mcp-calendar` | `3014` | Eventos de calendario en una cuenta CalDAV (Nextcloud, iCloud, Fastmail…) | cuenta CalDAV + key |
 
 Despliega un servidor para ver su lista de tools; la referencia completa por
-tool, con argumentos y ejemplos, está en la [guía de uso](docs/usage.es.md).
+tool, con argumentos y ejemplos, está en la [guía de uso](usage.es.md).
 
 <details>
 <summary><b>mcp-filesystem</b> — operaciones de archivos seguras dentro de una raíz configurable</summary>
@@ -388,7 +388,7 @@ key. Google Calendar no está soportado (su CalDAV exige OAuth).
 ## Inicio rápido
 
 **Desde una release** — cada release incluye un binario por servidor más un
-`SHA256SUMS` firmado ([detalles de verificación](docs/security.md#verifying-a-release)):
+`SHA256SUMS` firmado ([detalles de verificación](security.md#verifying-a-release)):
 
 ```bash
 curl -LO https://github.com/kahz12/DroidMCP/releases/latest/download/droidmcp-filesystem
@@ -446,7 +446,7 @@ por todos los servidores:
 Las variables por servidor — tokens de GitHub, la allowlist de `run_command`,
 los opt-ins de SSRF y objetivos de escaneo, los límites de historial, las rutas
 de `ffmpeg`/`exiftool` — están documentadas en la
-[guía de uso](docs/usage.es.md#referencia-de-configuración).
+[guía de uso](usage.es.md#referencia-de-configuración).
 
 `GET /healthz` siempre responde sin autenticación para que los supervisores
 puedan sondear la disponibilidad; el resto de rutas exige la key cuando hay una
@@ -485,13 +485,13 @@ claude mcp add --env DROIDMCP_TRANSPORT=stdio --env DROIDMCP_ROOT="$HOME/workspa
 ```
 
 El `.mcp.json` por proyecto, la forma stdio de Gemini y el endpoint SSE heredado
-están en la [guía de uso](docs/usage.es.md#hablar-con-un-servidor). Cambia a
+están en la [guía de uso](usage.es.md#hablar-con-un-servidor). Cambia a
 `https://…` cuando TLS esté configurado.
 
 ## Seguridad
 
 El modelo de amenazas completo y el checklist de producción están en
-[`docs/security.md`](docs/security.md). La versión corta:
+[`docs/security.md`](security.md). La versión corta:
 
 - **Sin modo dev en los servidores sensibles.** `filesystem`, `termux`, `media`,
   `sqlite`, `github`, `sms`, `automation` y `calendar` se niegan a escuchar sin una key
@@ -527,7 +527,7 @@ internal/           core — servidor compartido (Streamable HTTP · SSE · stdi
                     proc (ejecución de programas externos) · phone (reglas de SMS) ·
                     dnsconf (DNS en Android) · localtz (zona horaria de Android) ·
                     termuxapi (wrappers de Termux:API) · buildinfo
-docs/               guía de uso (EN/ES) · seguridad · puesta a punto de Termux
+docs/               README en español · guía de uso (EN/ES) · seguridad · puesta a punto de Termux · guía de contribución
 scripts/            compilación cruzada ARM64 reproducible
 ```
 
@@ -540,15 +540,15 @@ Construido con Go 1.26 sobre [mark3labs/mcp-go](https://github.com/mark3labs/mcp
 `go test -race`, `golangci-lint`, `gosec` y `govulncheck`, y compila el destino
 ARM64 en cada cambio; las releases etiquetadas se compilan de forma
 reproducible y se firman. Los cambios de cada release están en
-[CHANGELOG.md](CHANGELOG.md).
+[CHANGELOG.md](../CHANGELOG.md).
 
-Las contribuciones son bienvenidas — lee [CONTRIBUTING.md](CONTRIBUTING.md) y
-consulta [ROADMAP.md](ROADMAP.md) para ver el trabajo planificado. Reporta las
-vulnerabilidades en privado, como se explica en [SECURITY.md](SECURITY.md).
+Las contribuciones son bienvenidas — lee [CONTRIBUTING.md](CONTRIBUTING.md).
+Reporta las vulnerabilidades en privado, como se explica en
+[SECURITY.md](../SECURITY.md).
 
 ## Licencia
 
-Publicado bajo la [Licencia MIT](LICENSE).
+Publicado bajo la [Licencia MIT](../LICENSE).
 
 <div align="center">
 <br>

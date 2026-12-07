@@ -77,9 +77,9 @@ internal/buildinfo  version stamped at build time
    `mcp.NewToolResultError(...)` (never a Go error for expected failures) and
    marshal successful responses to JSON.
 3. Add unit tests covering the happy path and the error paths.
-4. Update the tool tables in `README.md`, `README.es.md`, and `ROADMAP.md`,
-   the tool reference in `docs/usage.md` and `docs/usage.es.md`, and add a line
-   to `CHANGELOG.md`.
+4. Update the tool tables in `README.md` and `docs/README.es.md`, the tool
+   reference in `docs/usage.md` and `docs/usage.es.md`, and add a line to
+   `CHANGELOG.md`.
 
 ## Adding a new server
 
@@ -97,7 +97,7 @@ internal/buildinfo  version stamped at build time
    `mcp-termux`/`mcp-filesystem`? (Enforce it for the HTTP listener only —
    `if apiKey == "" && !cfg.Stdio()` — since stdio has nothing to guard.) Which `DROIDMCP_<NAME>_*` variables gate the
    risky parts? Document them in `docs/security.md`.
-4. Document the server in both READMEs and the ROADMAP.
+4. Document the server in both READMEs and the usage guides.
 
 ## Pull requests
 
@@ -108,18 +108,14 @@ internal/buildinfo  version stamped at build time
    catch the rest).
 4. Use short, imperative commit summaries
    (e.g. `Add get_storage tool to mcp-termux`).
-5. Describe **what** and **why** in the PR body; link the ROADMAP phase or
-   issue it addresses.
-
-Looking for something to work on? Open phases and pending tasks live in
-[ROADMAP.md](ROADMAP.md).
+5. Describe **what** and **why** in the PR body; link any issue it addresses.
 
 ## Reporting security issues
 
 Please do **not** open a public issue for vulnerabilities. The reporting
-process and what is in scope are in [SECURITY.md](SECURITY.md).
+process and what is in scope are in [SECURITY.md](../SECURITY.md).
 
 ## License
 
 By contributing you agree that your contributions are licensed under the
-[MIT License](LICENSE).
+[MIT License](../LICENSE).

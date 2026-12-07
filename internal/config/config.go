@@ -33,7 +33,7 @@ const (
 // defaultPorts gives every server its own DROIDMCP_PORT default, so several can
 // run side by side without any port configuration. The keys are the names each
 // cmd/<name> passes to LoadConfig; keep the port tables in README.md,
-// README.es.md, docs/usage.md and docs/usage.es.md in sync.
+// docs/README.es.md, docs/usage.md and docs/usage.es.md in sync.
 var defaultPorts = map[string]int{
 	"filesystem":    3000,
 	"github":        3001,
