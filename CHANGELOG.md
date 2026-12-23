@@ -58,6 +58,8 @@ servers hand to the programs they run and in `mcp-calendar`'s recurring events.
 - `mcp-automation`: in time zones that change their clocks, computing the next
   run of some cron schedules never ended. Interval tasks no longer run late by
   the time the phone spent suspended.
+- `mcp-automation`: a script with a `<(…)` that its command never opened hung
+  past its timeout and kept the server from shutting down.
 - `mcp-scraper`: pages that are not in UTF-8 came out garbled; the text of
   neighbouring cells and blocks was joined (`202415`); and `extract_table` left
   out the `<th>` that starts a row, shifting the other cells.
@@ -87,6 +89,9 @@ servers hand to the programs they run and in `mcp-calendar`'s recurring events.
   dates have the format they are stored in.
 - **`update_event`** no longer changes the days of a recurring event, nor turns
   it from all-day to timed; the call fails and says why.
+- **`mcp-automation` scripts** follow Bash in two more cases: `cmd | read x` no
+  longer sets `x` (use `x=$(cmd)`), and an unquoted backslash is removed from
+  assignments and redirections (`x='a\b'` keeps it).
 
 ## [0.4.2] — 2026-12-01
 
