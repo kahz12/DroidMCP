@@ -246,6 +246,11 @@ func recurrenceSet(ev *ical.Component, start time.Time, loc *time.Location) (*rr
 	set := &rrule.Set{}
 	if opt != nil {
 		opt.Dtstart = start
+		if v, _, ok := ruleUntil(ev.Props.Get(ical.PropRecurrenceRule).Value); ok {
+			if opt.Until, err = untilTime(v, start.Location()); err != nil {
+				return nil, fmt.Errorf("UNTIL: %w", err)
+			}
+		}
 		rule, err := rrule.NewRRule(*opt)
 		if err != nil {
 			return nil, err

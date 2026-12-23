@@ -377,6 +377,33 @@ func TestSearchFilesGlobAndRegex(t *testing.T) {
 
 // search_files walks the whole tree, so it must stop once the request is
 // cancelled instead of finishing the walk.
+// ~/storage/shared is a symlink in Termux: a search must enter the root, or a
+// directory below it, when that is one.
+func TestSearchFilesEntersSymlinkedDirectories(t *testing.T) {
+	real := withRoot(t)
+	if err := os.MkdirAll(filepath.Join(real, "docs", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "docs", "sub", "a.pdf"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("docs", filepath.Join(real, "alias")); err != nil {
+		t.Skipf("symlinks unsupported in this environment: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "shared")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg = &config.Config{Root: link}
+
+	for root, want := range map[string]string{".": "docs/sub/a.pdf", "docs": "sub/a.pdf", "alias": "sub/a.pdf"} {
+		got, isErr := resultText(t, mustCall(handleSearchFiles, map[string]any{"root": root, "pattern": "*.pdf"}))
+		if isErr || got != want {
+			t.Errorf("root %q: got %q, want %q", root, got, want)
+		}
+	}
+}
+
 func TestSearchFilesStopsWhenCancelled(t *testing.T) {
 	root := withRoot(t)
 	writeTree(t, map[string]string{filepath.Join(root, "a.txt"): "x"})

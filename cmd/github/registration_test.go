@@ -69,6 +69,12 @@ func TestRegisterToolsPublishesTheWholeSurface(t *testing.T) {
 			if len(st.Tool.InputSchema.Required) != len(required) {
 				t.Errorf("%s: required = %v, want exactly %v", name, st.Tool.InputSchema.Required, required)
 			}
+			// Some clients refuse a tool whose array argument has no items.
+			for arg, schema := range st.Tool.InputSchema.Properties {
+				if p, ok := schema.(map[string]any); ok && p["type"] == "array" && p["items"] == nil {
+					t.Errorf("%s: array %q does not say what its items are", name, arg)
+				}
+			}
 			if strings.TrimSpace(st.Tool.Description) == "" {
 				t.Errorf("%s: has no description", name)
 			}

@@ -152,6 +152,81 @@ func TestScriptCannotChangeLinkerVariables(t *testing.T) {
 	}
 }
 
+// A shell script started by a task must not pick up startup files, functions or
+// commands chosen by the task's script.
+func TestScriptCannotInjectCodeIntoShellCommands(t *testing.T) {
+	requireCommands(t, "bash", "ls")
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "tool")
+	if err := os.WriteFile(tool, []byte("#!/usr/bin/env bash\nls / >/dev/null; echo tool\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "ran")
+	evil := t.TempDir()
+	if err := os.WriteFile(filepath.Join(evil, "ls"), []byte("#!/bin/sh\n: > "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, script := range []string{
+		"export BASH_ENV='$(: > " + marker + ")'; " + tool,
+		"ENV=/tmp/x " + tool,
+		"SHELLOPTS=xtrace " + tool,
+	} {
+		if res := run(t, tool, script); res.ExitCode != 126 || !strings.Contains(res.Error, "cannot set") {
+			t.Errorf("%q: got exit %d, error %q", script, res.ExitCode, res.Error)
+		}
+	}
+	res := run(t, tool, "export PATH="+evil+":$PATH; "+tool)
+	if res.ExitCode != 0 || res.Stdout != "tool\n" {
+		t.Errorf("a script that changes its own PATH should still run: %+v", res)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the task ran code of its own inside an allowlisted command")
+	}
+}
+
+func TestScriptHasNoAccessToCredentials(t *testing.T) {
+	requireCommands(t, "env")
+	t.Setenv("GITHUB_TOKEN", "ghp_secret")
+	t.Setenv("DROIDMCP_API_KEY", "key_secret")
+	t.Setenv("AUTOMATION_TEST_PLAIN", "visible")
+	res := run(t, "env", `echo "[$GITHUB_TOKEN$DROIDMCP_API_KEY] $AUTOMATION_TEST_PLAIN"; env; export -p`)
+	if res.ExitCode != 0 || !strings.HasPrefix(res.Stdout, "[] visible\n") {
+		t.Fatalf("got %+v", res)
+	}
+	if strings.Contains(res.Stdout+res.Stderr, "secret") {
+		t.Errorf("a credential reached the output: %q", res.Stdout)
+	}
+
+	// What the caller puts in env_extra is its own and still arrives.
+	res = run(t, "env", `echo "$MY_TOKEN"`, func(o *scriptOptions) { o.EnvExtra = map[string]string{"MY_TOKEN": "mine"} })
+	if res.Stdout != "mine\n" {
+		t.Errorf("env_extra: got %+v", res)
+	}
+}
+
+func TestScriptCannotReadProcessEnvironments(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("no /proc")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink("/proc/self/environ", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, script := range []string{
+		"read -r x < /proc/self/environ; echo \"$x\"",
+		"cd /proc/self; read -r x < environ; echo \"$x\"",
+		"read -r x < /proc/thread-self/environ; echo \"$x\"",
+		"read -r x < /proc/self/root/proc/self/environ; echo \"$x\"",
+		"mapfile -d '' x < /proc/self/environ; echo \"${x[@]}\"",
+		"source /proc/self/environ",
+		"read -r x < " + link + "; echo \"$x\"",
+	} {
+		if res := run(t, "", script); res.ExitCode == 0 || strings.TrimSpace(res.Stdout) != "" {
+			t.Errorf("%q: got %+v", script, res)
+		}
+	}
+}
+
 func TestScriptCannotWriteFilesThroughRedirections(t *testing.T) {
 	requireCommands(t, "cat")
 	dir := t.TempDir()

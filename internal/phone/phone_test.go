@@ -1,6 +1,7 @@
 package phone
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -10,13 +11,27 @@ func TestParseRecipients(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if joined != "+1555,800900,+1555" || len(nums) != 3 {
+	if joined != "+1555,800900" || len(nums) != 2 {
 		t.Errorf("got %q %v", joined, nums)
 	}
 	for _, bad := range []string{"", "  ", "ab", "12", "+", "1 2 3", "-n", "123;456", "+34 600"} {
 		if _, _, err := ParseRecipients(bad); err == nil {
 			t.Errorf("%q should be rejected", bad)
 		}
+	}
+}
+
+func TestParseRecipientsCapsTheList(t *testing.T) {
+	list := make([]string, MaxRecipients)
+	for i := range list {
+		list[i] = strconv.Itoa(600000 + i)
+	}
+	full := strings.Join(list, ",")
+	if _, nums, err := ParseRecipients(full + "," + list[0]); err != nil || len(nums) != MaxRecipients {
+		t.Errorf("%d different recipients: got %d, %v", MaxRecipients, len(nums), err)
+	}
+	if _, _, err := ParseRecipients(full + ",700000"); err == nil {
+		t.Errorf("accepted %d recipients", MaxRecipients+1)
 	}
 }
 

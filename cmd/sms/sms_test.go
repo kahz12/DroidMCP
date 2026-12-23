@@ -206,6 +206,36 @@ func TestSendSMSNonZeroExit(t *testing.T) {
 	}
 }
 
+// Named senders have no digits to compare, or only a few. Neither may widen the
+// search to other people's messages.
+func TestFilterMessagesByNamedSender(t *testing.T) {
+	msgs := []map[string]any{
+		{"number": "BBVA", "body": "a"},
+		{"number": "INFO24", "body": "b"},
+		{"number": "+34 600 24 00 11", "body": "c"},
+		{"number": nil, "body": "d"},
+	}
+	for number, want := range map[string]string{
+		"BBVA": "a", "bbva": "a", "info24": "b", "Santander": "", "600240011": "c", "+34 600-24": "c",
+	} {
+		var got string
+		for _, m := range filterMessages(msgs, "", number) {
+			got += m["body"].(string)
+		}
+		if got != want {
+			t.Errorf("number %q matched %q, want %q", number, got, want)
+		}
+	}
+}
+
+func TestSearchSMSRejectsNumberWithoutContent(t *testing.T) {
+	for _, number := range []string{"+", "-", "( )", "*"} {
+		if got, isErr := resultText(t, mustCall(t, handleSearchSMS, map[string]any{"number": number})); !isErr || !strings.Contains(got, "must contain") {
+			t.Errorf("number %q: got %s", number, got)
+		}
+	}
+}
+
 func TestNormalizeNumber(t *testing.T) {
 	cases := map[string]string{
 		"+1 (555) 123-4567": "+15551234567",

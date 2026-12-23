@@ -69,9 +69,9 @@ func (s *scheduler) shutdown() {
 }
 
 // loop sleeps until the next task is due and fires it. It never sleeps longer
-// than maxSleep and compares wall-clock times on every wake-up: Go timers run
-// on the monotonic clock, which stops while Android suspends, so a single long
-// timer could fire hours late.
+// than maxSleep and compares wall-clock times on every wake-up (see
+// schedule.next): Go timers run on the monotonic clock, which stops while
+// Android suspends, so a single long timer could fire hours late.
 func (s *scheduler) loop(ctx context.Context) {
 	for {
 		wait := maxSleep

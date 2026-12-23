@@ -15,6 +15,7 @@ import (
 
 	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/logger"
+	"github.com/kahz12/droidmcp/internal/proc"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -88,7 +89,9 @@ func buildTask(req mcp.CallToolRequest, now time.Time) (task, error) {
 
 	cronExpr := strings.TrimSpace(req.GetString("cron", ""))
 	var every time.Duration
-	if _, ok := req.GetArguments()["interval_seconds"]; ok {
+	// A JSON null counts as not given: clients routinely serialize an omitted
+	// optional number that way.
+	if req.GetArguments()["interval_seconds"] != nil {
 		// Check the range on the float before converting, so a huge value
 		// cannot overflow time.Duration into something that passes.
 		secs := req.GetFloat("interval_seconds", 0)
@@ -125,8 +128,8 @@ func buildTask(req mcp.CallToolRequest, now time.Time) (task, error) {
 		if k == "" || strings.ContainsAny(k, "= ") {
 			return task{}, fmt.Errorf("env_extra key %q is not a valid variable name", k)
 		}
-		if isLinkerVar(k) {
-			return task{}, fmt.Errorf("env_extra cannot set %s: dynamic-linker variables could bypass %s", k, allowlistEnv)
+		if proc.IsCodeVar(k) {
+			return task{}, fmt.Errorf("env_extra cannot set %s: it can make a command run other code and bypass %s", k, allowlistEnv)
 		}
 	}
 

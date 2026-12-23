@@ -556,11 +556,14 @@ limitan a 10 MiB.
 | Tool | Args requeridos | Args opcionales extra | Devuelve |
 |------|-----------------|-----------------------|----------|
 | `fetch_page` | `url` (solo http/https) | — | JSON `{url, status, headers, body, ...}`. |
-| `extract_text` | `url` | `selector` (por defecto `<body>`) | Texto visible limpio. |
+| `extract_text` | `url` | `selector` (por defecto `<body>`) | Texto visible limpio, con un espacio entre bloques y celdas de tabla. |
 | `extract_links` | `url` | `selector` (por defecto `a[href]`) | URLs absolutas con texto de ancla y `rel`. |
-| `extract_table` | `url` | `selector` (por defecto `table`) | Tablas como JSON estructurado. |
+| `extract_table` | `url` | `selector` (por defecto `table`) | Tablas como JSON estructurado: un objeto por fila, con las celdas de cabecera como claves. El `<th>` propio de una fila cuenta como celda, una columna sin cabecera es `colN` (desde 0) y una repetida lleva `_2`, `_3`, …. |
 | `extract_metadata` | `url` | — | Título, descripción, canonical, `og:*`, `twitter:*`. |
 | `search_in_page` | `url`, `query` | `regex` (bool), `case_sensitive` (bool), `selector` (por defecto `<body>`), `max_results` (por defecto `20`, máx `100`), `context_chars` (por defecto `80`, máx `500`) | Coincidencias con contexto alrededor. |
+
+Las páginas en otra codificación (`Content-Type`, `<meta charset>` o marca de
+orden de bytes) se convierten a UTF-8.
 
 Para `search_in_page`, `query` es texto literal salvo que `regex` sea `true`, en
 cuyo caso es una expresión regular de Go; la coincidencia es insensible a
@@ -583,8 +586,13 @@ cada stream de salida se limita a 1 MiB.
 | `command` | string | sí | — | El programa a ejecutar (sin shell). |
 | `args` | string[] | no | `[]` | Argumentos pasados al programa. |
 | `cwd` | string | no | — | Directorio de trabajo para el proceso hijo. |
-| `env_extra` | object | no | — | Variables de entorno extra sobre el entorno padre. Los overrides del linker dinámico (`LD_*`, `DYLD_*`) se rechazan — podrían burlar la allowlist. |
+| `env_extra` | object | no | — | Variables de entorno extra sobre el entorno padre. `PATH` y las variables que pueden hacer que un programa ejecute otro código (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`) se rechazan — podrían burlar la allowlist. |
 | `timeout_seconds` | number | no | `30` | Timeout por llamada. Máx `300`. |
+
+El programa recibe el entorno del servidor sin las variables cuyo nombre parece
+una credencial (ver `read_env`), como `DROIDMCP_TERMUX_KEY` o `GITHUB_TOKEN`. Si
+un programa necesita un valor así, que lo tome de un archivo propio o de
+`env_extra`.
 
 `command` debe estar permitido por `DROIDMCP_TERMUX_ALLOWLIST` o la llamada se
 rechaza: un nombre de comando tiene que estar listado tal cual, y una ruta
@@ -602,7 +610,7 @@ quieres los envoltorios de Termux:API de abajo, desactiva `run_command` con
 
 | Argumento | Tipo | Requerido | Por defecto | Descripción |
 |-----------|------|:---:|-------------|-------------|
-| `package` | string | sí | — | Nombre del paquete. |
+| `package` | string | sí | — | Nombre de un paquete de los repositorios configurados, p. ej. `openssh`. Se rechazan las rutas, los archivos `.deb`, las versiones (`nombre=1.0`) y un `-` final (que pide a apt desinstalar el paquete). |
 | `timeout_seconds` | number | no | `30` | Timeout por llamada. Máx `300`. |
 
 **`list_pkgs`** — lista los paquetes instalados. Sin argumentos.
@@ -636,7 +644,7 @@ los que no quieras con `DROIDMCP_TERMUX_DISABLED_TOOLS` (también `install_pkg` 
 | `termux_location` | — | `provider` (`gps` por defecto, `network`, `passive`), `request` (`once` por defecto, `last`; `updates` se rechaza porque emite sin fin), `timeout_seconds` |
 | `termux_notification` | — | `title`, `content`, `id` (reutilízalo para reemplazar una notificación previa) |
 | `termux_toast` | `text` | — |
-| `termux_sms_send` | `number` (dígitos con `+` opcional, separados por comas), `text` | — (requiere permiso de SMS concedido a Termux:API). Envía un mensaje real; se valida igual que `send_sms` de `mcp-sms` (cuerpo de 4000 caracteres como máximo), con el cuerpo por stdin, y está limitado por defecto a 10 por hora (`DROIDMCP_TERMUX_RATE_LIMITS`). |
+| `termux_sms_send` | `number` (dígitos con `+` opcional, separados por comas, 10 como máximo), `text` | — (requiere permiso de SMS concedido a Termux:API). Envía un mensaje real; se valida igual que `send_sms` de `mcp-sms` (cuerpo de 4000 caracteres como máximo), con el cuerpo por stdin, y está limitado por defecto a 10 por hora (`DROIDMCP_TERMUX_RATE_LIMITS`). |
 | `termux_tts_speak` | `text` | `language` (BCP47, p. ej. `en-US`), `rate` (`1.0` = normal), `pitch` (`1.0` = normal) |
 
 ### mcp-network
@@ -773,9 +781,12 @@ absoluta se eliminan).
 **`convert_image`** — convierte una imagen y/o la redimensiona vía `ffmpeg`. El
 formato de salida se toma de la extensión del destino. Devuelve JSON
 `{ok, tool, source, destination, exit_code, duration_ms}`; un exit distinto de cero
-expone el final del stderr de ffmpeg, y cualquier archivo de salida creado por la
-ejecución fallida se elimina (`partial_output_removed: true`) — un destino que ya
-existía antes de la llamada nunca se borra en la limpieza.
+expone el final del stderr de ffmpeg. La salida se escribe junto al destino con un
+nombre temporal y solo ocupa su lugar cuando la ejecución acaba bien, así que una
+ejecución fallida, o una que no produce nada, deja como estaba un destino ya
+existente; `error` dice entonces el motivo cuando ffmpeg no lo da. Los orígenes
+que hacen que ffmpeg abra otros archivos, como las listas (`.m3u8`) y los scripts
+`concat`, se rechazan: lo que nombran podría estar fuera de la raíz.
 
 | Argumento | Tipo | Requerido | Por defecto | Descripción |
 |-----------|------|:---:|-------------|-------------|
@@ -858,7 +869,9 @@ archivo del propio SQL y esquivarían el confinamiento a la raíz (`VACUUM` simp
 sí se permite). Devuelve
 `{columns, rows, count, truncated}`, donde `rows` es un array JSON de objetos por
 columna y `truncated` es `true` cuando existían más filas de las que permitía
-`max_rows`. Los valores TEXT/BLOB se devuelven como cadenas.
+`max_rows`. Los valores TEXT/BLOB se devuelven como cadenas, y las fechas tal como
+están guardadas. Las columnas con el mismo nombre (`SELECT * FROM a JOIN b …`)
+vuelven como `id`, `id_2`, ….
 
 | Argumento | Tipo | Requerido | Default | Descripción |
 |-----------|------|:---:|---------|-------------|
@@ -870,7 +883,8 @@ columna y `truncated` es `true` cuando existían más filas de las que permitía
 
 **`execute`** — ejecuta una sentencia de escritura (`INSERT`/`UPDATE`/`DELETE`, DDL
 como `CREATE`/`DROP`/`ALTER`, etc.). Devuelve `{rows_affected, last_insert_id}`
-según los reporte el driver.
+según los reporte el driver. Si un script falla entre `BEGIN` y `COMMIT`, su
+transacción abierta se deshace y el error lo indica.
 
 | Argumento | Tipo | Requerido | Default | Descripción |
 |-----------|------|:---:|---------|-------------|
@@ -1110,14 +1124,15 @@ JSON de la API (campos como `threadid`, `type`, `read`, `number`, `received`,
 **`search_sms`** — obtiene una página vía `termux-sms-list` y la filtra en
 memoria. `query` coincide con el cuerpo del mensaje (subcadena sin distinguir
 mayúsculas); `number` coincide con la dirección ignorando espacios, guiones y
-paréntesis en ambos lados. Al menos uno de `query`/`number` es requerido; cuando
+paréntesis en ambos lados, o como texto si el remitente tiene un nombre en vez de
+un número (`BBVA`). Al menos uno de `query`/`number` es requerido; cuando
 se dan ambos, ambos deben coincidir. Devuelve `{count, messages:[…]}`. Los
 filtros no tocan jamás una línea de comandos.
 
 | Argumento | Tipo | Requerido | Defecto | Descripción |
 |-----------|------|:---:|---------|-------------|
 | `query` | string | uno de query/number | — | Texto a coincidir en el cuerpo (sin distinguir mayúsculas). |
-| `number` | string | uno de query/number | — | Dirección a coincidir (formato ignorado). |
+| `number` | string | uno de query/number | — | Dirección a coincidir (formato ignorado), o el nombre de un remitente. |
 | `type` | string | no | `all` | Buzón a escanear (mismos valores que `list_sms`). |
 | `limit` | number | no | `100` | Máx. mensajes escaneados/devueltos. Acotado a `1`–`500`. |
 | `timeout_seconds` | number | no | `15` | Timeout por llamada. Máx. `120`. |
@@ -1125,7 +1140,8 @@ filtros no tocan jamás una línea de comandos.
 **`send_sms`** — envía un SMS real vía `termux-sms-send`. **Esto envía un mensaje
 facturable e irreversible**, así que úsalo con intención. `number` es uno o más
 destinatarios (separados por comas; cada uno son dígitos con un `+` inicial
-opcional — cualquier otra cosa se rechaza); `text` es el cuerpo, entregado al
+opcional — cualquier otra cosa se rechaza; 10 como máximo por llamada, y un número
+repetido recibe un solo mensaje); `text` es el cuerpo, entregado al
 comando por **stdin**, nunca como argumento, así que el contenido del mensaje no
 puede interpretarse como opción ni llegar a un shell. Devuelve
 `{sent, recipients, sim_slot}`. Requiere el permiso `SEND_SMS` concedido a
@@ -1134,7 +1150,7 @@ Termux:API. Limitado por defecto a 10 llamadas por hora; cámbialo con
 
 | Argumento | Tipo | Requerido | Defecto | Descripción |
 |-----------|------|:---:|---------|-------------|
-| `number` | string | sí | — | Destinatario(s), separados por comas. Dígitos con `+` inicial opcional. |
+| `number` | string | sí | — | Destinatario(s), separados por comas, 10 como máximo. Dígitos con `+` inicial opcional. |
 | `text` | string | sí | — | Cuerpo del mensaje (máx. 4000 caracteres). |
 | `sim_slot` | number | no | — | Ranura SIM (base 0) desde la que enviar. |
 | `timeout_seconds` | number | no | `15` | Timeout por llamada. Máx. `120`. |
@@ -1272,10 +1288,15 @@ servidor está más cerrado que `mcp-termux`:
   escribir en `~/.bashrc` o en `~/.termux/boot/` ejecutaría comandos arbitrarios
   más tarde. Leer con `<` funciona. Para conservar la salida, léela con
   `task_history`, o añade a propósito a la allowlist un comando como `tee`.
-- **Sin cambios en el enlazador.** Ni el script ni `env_extra` pueden definir
-  `LD_*` o `DYLD_*`, que harían que un binario permitido cargara código
-  arbitrario. Los valores heredados, como el `LD_PRELOAD` que Termux define para
-  `termux-exec`, pasan sin cambios.
+- **Sin variables que carguen código.** Ni el script ni `env_extra` pueden pasar a
+  un comando `LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS` o
+  `BASHOPTS`, que podrían hacer que un programa permitido ejecutara otro código.
+  Los valores heredados, como el `LD_PRELOAD` que Termux define para
+  `termux-exec`, pasan sin cambios. Un script puede cambiar su propio `PATH`, pero
+  sus comandos reciben el del servidor.
+- **Sin credenciales en el entorno.** Los scripts y sus comandos no ven las
+  variables del servidor cuyo nombre parece una credencial (las que oculta
+  `read_env` de `mcp-termux`), y `<` no puede leer `/proc/<pid>/environ`.
 - **Ejecuciones acotadas.** Cada ejecución tiene un timeout (por defecto 60s,
   máx. 1800s) y stdout y stderr limitados a 256 KiB. Cuando se agota el tiempo,
   se borra la tarea o se apaga el servidor, su grupo de procesos recibe SIGTERM,
@@ -1322,7 +1343,7 @@ cron clásico. Se aceptan las macros `@hourly`, `@daily`, `@weekly`, `@monthly` 
 | `interval_seconds` | number | uno de cron/intervalo | — | Ejecutar cada N segundos, `60`–`31622400` (366 días). La primera ejecución es un intervalo después de crearla. |
 | `name` | string | no | — | Etiqueta, máx. 64 bytes. |
 | `cwd` | string | no | directorio home | Directorio de trabajo absoluto; debe existir. |
-| `env_extra` | object | no | — | Variables de entorno adicionales (valores string). Se rechazan `LD_*`/`DYLD_*`. |
+| `env_extra` | object | no | — | Variables de entorno adicionales (valores string). Se rechazan `PATH` y las variables que cargan código (`LD_*`, `BASH_ENV`, …). |
 | `timeout_seconds` | number | no | `60` | Timeout por ejecución. Máx. `1800`. |
 
 Ejemplo — registrar el nivel de batería cada 15 minutos, con
@@ -1443,8 +1464,14 @@ cambiadas una a una (`RECURRENCE-ID`) — así que el resultado no depende de la
 expansión del servidor. Cada ocurrencia lleva el `id` de la serie y su
 `recurrence_id`. Una regla tan densa que necesitaría más de 100.000 pasos para
 llegar al rango (cada minuto durante años) se corta y se indica en `notes`.
-`update_event` y `delete_event` actúan sobre la serie entera; las ocurrencias
-cambiadas individualmente conservan sus propias horas.
+`update_event` y `delete_event` actúan sobre la serie entera. Para cambiar sus
+horas, da las nuevas de cualquier ocurrencia, en el día de esa ocurrencia: en una
+serie de los lunes a las 10:00, `start: 2026-12-28T11:00` pasa todos los lunes a
+las 11:00, también los pasados. Las ocurrencias borradas siguen borradas, y las
+que se movieron una a una conservan sus propias horas. Los días de una serie, el
+paso de día completo a con hora y el inicio de una regla que fija sus propias
+horas (`BYHOUR`, `FREQ=HOURLY`) no se pueden cambiar aquí; la llamada falla y lo
+indica.
 
 **`list_calendars`** — los calendarios que contienen eventos, con `path`, `name`,
 `description`, `color`, `read_only` y `default`, que marca dónde pone
@@ -1491,13 +1518,14 @@ del evento nuevo.
 pasan; una `description` o `location` vacía la elimina; un `start` nuevo sin más
 conserva la duración del evento (en días, si es de día completo). Pasar una
 fecha donde el evento tenía hora lo convierte en uno de día completo, y al
-revés. Devuelve `{updated, event}`.
+revés. Para un evento recurrente, ver *Eventos recurrentes* más arriba. Devuelve
+`{updated, event}`, donde `event` es la primera ocurrencia si es una serie.
 
 | Argumento | Tipo | Requerido | Por defecto | Descripción |
 |-----------|------|:---:|---------|-------------|
 | `id` | string | sí | — | Id del evento de `list_events` o `create_event`. |
 | `summary` | string | no | — | Título nuevo (no puede estar vacío). |
-| `start` | string | no | — | Inicio nuevo. |
+| `start` | string | no | — | Inicio nuevo. En una serie, en el día de una de sus ocurrencias. |
 | `end` | string | no | — | Fin nuevo, o último día de un evento de día completo. |
 | `duration_minutes` | number | no | — | Duración nueva de un evento con hora, en vez de `end`. |
 | `description` | string | no | — | Notas nuevas; vacío las elimina. |

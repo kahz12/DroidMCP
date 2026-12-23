@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -51,6 +52,22 @@ func TestRawJSONResult(t *testing.T) {
 	}
 	if text, _ := textOf(t)(RawJSONResult("")); text != `{"raw":""}` {
 		t.Errorf("empty output: got %q", text)
+	}
+}
+
+func TestUniqueNames(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"a,b,c", "a,b,c"},
+		{"id,id,id", "id,id_2,id_3"},
+		{"id,id,id_2", "id,id_3,id_2"},
+		{"id_2,id,id", "id_2,id,id_3"},
+		{",x,", "column_1,x,column_3"},
+		{",column_1", "column_2,column_1"},
+		{",", "column_1,column_2"},
+	} {
+		if got := strings.Join(UniqueNames(strings.Split(tc.in, ",")), ","); got != tc.want {
+			t.Errorf("UniqueNames(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 

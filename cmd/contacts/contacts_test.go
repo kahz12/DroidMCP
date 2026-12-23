@@ -238,6 +238,15 @@ func TestParseContactsInvalid(t *testing.T) {
 	}
 }
 
+// A number with no digits must not match the contacts that have no number.
+func TestGetContactRejectsNumberWithoutDigits(t *testing.T) {
+	for _, number := range []string{"BBVA", "+", "-"} {
+		if got, isErr := resultText(t, mustCall(t, handleGetContact, map[string]any{"number": number})); !isErr || !strings.Contains(got, "must contain digits") {
+			t.Errorf("number %q: got %s", number, got)
+		}
+	}
+}
+
 func TestNormalizeNumber(t *testing.T) {
 	cases := map[string]string{
 		"+1 (555) 123-4567": "+15551234567",

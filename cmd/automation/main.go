@@ -14,7 +14,8 @@
 //     against it when the command starts, including those inside pipelines,
 //     $(…) and eval. Allowlisted names resolve through the server's PATH, not
 //     the script's.
-//   - Scripts cannot change dynamic-linker variables (LD_*, DYLD_*) or write
+//   - Scripts cannot hand their commands variables that load code (LD_*,
+//     BASH_ENV, …), read the server's credentials from the environment, or write
 //     files through shell redirections; writing needs an allowlisted command.
 //   - Runs have a timeout and capped output. On timeout, task deletion or
 //     shutdown their process group gets SIGTERM, then the command SIGKILL.
@@ -125,7 +126,7 @@ func registerTools(s *core.DroidServer) {
 		mcp.WithNumber("interval_seconds", mcp.Description("Run every N seconds (60 to 31622400) instead of a cron expression")),
 		mcp.WithString("name", mcp.Description("Optional label, max 64 bytes")),
 		mcp.WithString("cwd", mcp.Description("Absolute working directory. Default: the home directory")),
-		mcp.WithObject("env_extra", mcp.Description("Extra environment variables for the script (string values; LD_*/DYLD_* refused)")),
+		mcp.WithObject("env_extra", mcp.Description("Extra environment variables for the script (string values; PATH and variables that load code, such as LD_* or BASH_ENV, are refused)")),
 		mcp.WithNumber("timeout_seconds", mcp.Description("Per-run timeout. Default 60s, max 1800s")),
 	), handleCreateTask)
 

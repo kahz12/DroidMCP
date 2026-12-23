@@ -97,6 +97,11 @@ func handleGetContact(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	if name == "" && number == "" {
 		return mcp.NewToolResultError("provide at least one of `name` or `number`"), nil
 	}
+	// Without a digit there is nothing left to compare once formatting is
+	// stripped, and every contact saved without a number would match.
+	if number != "" && !strings.ContainsAny(number, "0123456789") {
+		return mcp.NewToolResultError("`number` must contain digits; use `name` to look a contact up by name"), nil
+	}
 
 	contacts, errRes := fetchContacts(ctx, req)
 	if errRes != nil {

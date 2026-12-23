@@ -121,10 +121,10 @@ func registerTools(s *core.DroidServer) {
 	), handleCreateEvent)
 
 	s.MCPServer.AddTool(mcp.NewTool("update_event",
-		mcp.WithDescription("Change an event by the id list_events or create_event returned. Only the fields given change; an empty description or location removes it, and a new start alone keeps the event's length. For a recurring event the whole series changes. Fails if the event was changed elsewhere since it was read."),
+		mcp.WithDescription("Change an event by the id list_events or create_event returned. Only the fields given change; an empty description or location removes it, and a new start alone keeps the event's length. For a recurring event the whole series changes: start and end give the new times of the occurrence on that day, every occurrence takes that time of day and length, and the days of the series stay. The event returned is then the first of the series. Fails if the event was changed elsewhere since it was read."),
 		mcp.WithString("id", mcp.Required(), mcp.Description("Event id")),
 		mcp.WithString("summary", mcp.Description("New title")),
-		mcp.WithString("start", mcp.Description("New start: "+timeArgHelp)),
+		mcp.WithString("start", mcp.Description("New start: "+timeArgHelp+". For a recurring event, on the day of one of its occurrences")),
 		mcp.WithString("end", mcp.Description("New end, or the last day of an all-day event")),
 		mcp.WithNumber("duration_minutes", mcp.Description("New length of a timed event, instead of end")),
 		mcp.WithString("description", mcp.Description("New notes (empty removes them)")),

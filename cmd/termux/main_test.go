@@ -164,7 +164,7 @@ func TestHandleRunCommandAllowlistBlocks(t *testing.T) {
 	}
 }
 
-func TestHandleInstallPkgUsesDoubleDash(t *testing.T) {
+func TestHandleInstallPkg(t *testing.T) {
 	t.Setenv(allowlistEnv, allowAll)
 	// The real `pkg` is not available here, so a shim earlier on PATH stands
 	// in for it and echoes the args it receives.
@@ -174,19 +174,33 @@ func TestHandleInstallPkgUsesDoubleDash(t *testing.T) {
 		t.Fatalf("shim: %v", err)
 	}
 	t.Setenv("PATH", dir+":"+pathEnv())
-	res, err := handleInstallPkg(context.Background(), callRequest(map[string]any{
-		"package": "-evil-flag",
-	}))
-	if err != nil {
-		t.Fatal(err)
+	install := func(name string) (string, bool) {
+		t.Helper()
+		res, err := handleInstallPkg(context.Background(), callRequest(map[string]any{"package": name}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resultText(t, res)
 	}
-	text, _ := resultText(t, res)
-	var got execResult
-	if err := json.Unmarshal([]byte(text), &got); err != nil {
-		t.Fatalf("not JSON: %v\n%s", err, text)
+
+	for _, name := range []string{"openssh", "libc++", "python3.12", "x11-repo", "7zip"} {
+		text, isErr := install(name)
+		var got execResult
+		if err := json.Unmarshal([]byte(text), &got); err != nil || isErr {
+			t.Fatalf("%s: %v\n%s", name, err, text)
+		}
+		if got.Stdout != "install -y -- "+name+"\n" {
+			t.Errorf("%s: pkg got %q", name, got.Stdout)
+		}
 	}
-	if !strings.Contains(got.Stdout, "install -y -- -evil-flag") {
-		t.Errorf("expected `--` separator before package, got %q", got.Stdout)
+
+	for _, name := range []string{
+		"/sdcard/Download/x.deb", "./x.deb", "x.deb", "openssh-", "openssh=1.0", "openssh/stable",
+		"-evil-flag", "--reinstall", "a b", "openssh\n", "~nssh", "?all", "lib*", "", "x",
+	} {
+		if text, isErr := install(name); !isErr || strings.Contains(text, "install -y") {
+			t.Errorf("%q was passed to pkg: %s", name, text)
+		}
 	}
 }
 

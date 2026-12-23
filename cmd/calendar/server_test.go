@@ -41,12 +41,15 @@ func mustLoad(name string) *time.Location {
 
 // memBackend is an in-memory CalDAV account. Its calendar-query returns every
 // object of the calendar, like a server that ignores the time range: the
-// tools must then filter and expand on their own.
+// tools must then filter and expand on their own. With applyRange it keeps
+// what meets the range, reading dates as UTC days.
 type memBackend struct {
 	mu      sync.Mutex
 	objects map[string]*caldav.CalendarObject
 	etag    int
 	queries []caldav.CalendarQuery
+
+	applyRange bool
 	// afterGet runs after an object is read, to simulate a change made by
 	// another client in between.
 	afterGet func(path string)
@@ -110,7 +113,11 @@ func (b *memBackend) QueryCalendarObjects(ctx context.Context, p string, q *cald
 	b.mu.Lock()
 	b.queries = append(b.queries, *q)
 	b.mu.Unlock()
-	return b.ListCalendarObjects(ctx, p, nil)
+	objs, err := b.ListCalendarObjects(ctx, p, nil)
+	if err != nil || !b.applyRange {
+		return objs, err
+	}
+	return caldav.Filter(q, objs)
 }
 
 func (b *memBackend) PutCalendarObject(_ context.Context, p string, cal *ical.Calendar, opts *caldav.PutCalendarObjectOptions) (*caldav.CalendarObject, error) {
@@ -367,9 +374,9 @@ func TestRecurringEventsAreExpanded(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("occurrences:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	// The query asked the server for VEVENTs in the range, in UTC.
+	// The query asked the server for VEVENTs in the range, a day wider.
 	if len(b.queries) == 0 || len(b.queries[0].CompFilter.Comps) != 1 || b.queries[0].CompFilter.Comps[0].Name != "VEVENT" ||
-		!b.queries[0].CompFilter.Comps[0].Start.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, madrid)) {
+		!b.queries[0].CompFilter.Comps[0].Start.Equal(time.Date(2026, 9, 30, 0, 0, 0, 0, madrid)) {
 		t.Errorf("query sent: %+v", b.queries)
 	}
 }

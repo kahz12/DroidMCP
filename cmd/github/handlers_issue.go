@@ -37,7 +37,7 @@ func registerIssueTools(s *core.DroidServer) {
 		mcp.WithString("repo", mcp.Required(), mcp.Description("Name of the repository")),
 		mcp.WithString("title", mcp.Required(), mcp.Description("Title of the issue")),
 		mcp.WithString("body", mcp.Description("Body content of the issue")),
-		mcp.WithArray("labels", mcp.Description("Optional list of label names to apply")),
+		mcp.WithArray("labels", mcp.WithStringItems(), mcp.Description("Optional list of label names to apply")),
 	), handleCreateIssue)
 
 	s.MCPServer.AddTool(mcp.NewTool("list_issues",
@@ -70,7 +70,7 @@ func registerIssueTools(s *core.DroidServer) {
 		mcp.WithString("owner", mcp.Required(), mcp.Description("Owner of the repository")),
 		mcp.WithString("repo", mcp.Required(), mcp.Description("Name of the repository")),
 		mcp.WithNumber("number", mcp.Required(), mcp.Description("Issue number")),
-		mcp.WithArray("labels", mcp.Required(), mcp.Description("Label names to apply")),
+		mcp.WithArray("labels", mcp.Required(), mcp.WithStringItems(), mcp.Description("Label names to apply")),
 		mcp.WithBoolean("replace", mcp.Description("If true, replace existing labels; otherwise append")),
 	), handleLabelIssue)
 }

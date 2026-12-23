@@ -69,17 +69,17 @@ func registerTools(s *core.DroidServer) {
 	), handleListSMS)
 
 	s.MCPServer.AddTool(mcp.NewTool("search_sms",
-		mcp.WithDescription("Search stored SMS messages. Fetches a page via termux-sms-list and filters it in memory: `query` matches the message body (case-insensitive substring) and/or `number` matches the sender/recipient (compared ignoring spaces, dashes and parentheses). At least one of `query`/`number` is required. Returns {count, messages:[…]}. The filters never touch a command line."),
+		mcp.WithDescription("Search stored SMS messages. Fetches a page via termux-sms-list and filters it in memory: `query` matches the message body (case-insensitive substring) and/or `number` matches the sender/recipient (compared ignoring spaces, dashes and parentheses, or as text for a named sender such as BBVA). At least one of `query`/`number` is required. Returns {count, messages:[…]}. The filters never touch a command line."),
 		mcp.WithString("query", mcp.Description("Text to match in the message body (case-insensitive)")),
-		mcp.WithString("number", mcp.Description("Phone number to match (formatting ignored)")),
+		mcp.WithString("number", mcp.Description("Phone number to match (formatting ignored), or the name of a sender without a number")),
 		mcp.WithString("type", mcp.Description("Message box to search: all, inbox, sent, draft, outbox, failed, queued. Default: all")),
 		mcp.WithNumber("limit", mcp.Description("Max messages to scan/return. Default 100, max 500")),
 		mcp.WithNumber("timeout_seconds", mcp.Description("Per-call timeout. Default 15s, max 120s")),
 	), handleSearchSMS)
 
 	s.MCPServer.AddTool(mcp.NewTool("send_sms",
-		mcp.WithDescription("Send a real SMS via termux-sms-send. THIS DISPATCHES A BILLABLE, IRREVERSIBLE MESSAGE. `number` is one or more recipients (comma-separated, digits with an optional leading +); `text` is the body (sent over stdin, never as an argument). Optional `sim_slot` picks the SIM. Returns {sent, recipients, sim_slot}. Requires the SEND_SMS permission granted to Termux:API."),
-		mcp.WithString("number", mcp.Required(), mcp.Description("Recipient number(s), comma-separated. Digits with optional leading +")),
+		mcp.WithDescription("Send a real SMS via termux-sms-send. THIS DISPATCHES A BILLABLE, IRREVERSIBLE MESSAGE. `number` is one or more recipients (comma-separated, digits with an optional leading +, at most 10); `text` is the body (sent over stdin, never as an argument). Optional `sim_slot` picks the SIM. Returns {sent, recipients, sim_slot}. Requires the SEND_SMS permission granted to Termux:API."),
+		mcp.WithString("number", mcp.Required(), mcp.Description("Recipient number(s), comma-separated, at most 10. Digits with optional leading +")),
 		mcp.WithString("text", mcp.Required(), mcp.Description("Message body")),
 		mcp.WithNumber("sim_slot", mcp.Description("SIM slot to send from (0-based). Optional")),
 		mcp.WithNumber("timeout_seconds", mcp.Description("Per-call timeout. Default 15s, max 120s")),

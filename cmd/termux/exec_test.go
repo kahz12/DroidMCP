@@ -46,11 +46,14 @@ func TestRunCommandCapturesStdoutStderr(t *testing.T) {
 	}
 }
 
-func TestRunCommandRejectsLinkerEnvExtra(t *testing.T) {
+func TestRunCommandRejectsCodeEnvExtra(t *testing.T) {
 	requireSh(t)
 	t.Setenv(allowlistEnv, allowAll)
 
-	for _, key := range []string{"LD_PRELOAD", "LD_LIBRARY_PATH", "ld_preload", "DYLD_INSERT_LIBRARIES"} {
+	for _, key := range []string{
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "ld_preload", "DYLD_INSERT_LIBRARIES",
+		"BASH_ENV", "ENV", "BASH_FUNC_ls%%", "SHELLOPTS", "BASHOPTS", "PATH",
+	} {
 		_, err := runCommand(context.Background(), execOptions{
 			Command:  "/bin/sh",
 			Args:     []string{"-c", "true"},
@@ -79,6 +82,27 @@ func TestRunCommandAllowsBenignEnvExtra(t *testing.T) {
 	}
 }
 
+func TestRunCommandWithholdsServerCredentials(t *testing.T) {
+	requireSh(t)
+	t.Setenv(allowlistEnv, allowAll)
+	t.Setenv("GITHUB_TOKEN", "ghp_secret")
+	t.Setenv("DROIDMCP_TERMUX_KEY", "key_secret")
+
+	for _, extra := range []map[string]string{nil, {"MY_VAR": "ok"}} {
+		res, err := runCommand(context.Background(), execOptions{
+			Command:  "/bin/sh",
+			Args:     []string{"-c", "env"},
+			EnvExtra: extra,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(res.Stdout, "secret") {
+			t.Errorf("env_extra %v: the child sees the server's credentials", extra)
+		}
+	}
+}
+
 func TestRunCommandTrustedSkipsEnvExtraCheck(t *testing.T) {
 	requireSh(t)
 	t.Setenv(allowlistEnv, allowAll)
@@ -97,11 +121,16 @@ func TestRunCommandTrustedSkipsEnvExtraCheck(t *testing.T) {
 }
 
 func TestCheckEnvExtra(t *testing.T) {
-	if err := checkEnvExtra(map[string]string{"PATH": "/x", "FOO": "bar"}); err != nil {
+	if err := checkEnvExtra(map[string]string{"HOME": "/x", "FOO": "bar"}); err != nil {
 		t.Errorf("benign env should pass: %v", err)
 	}
 	if err := checkEnvExtra(map[string]string{"LD_AUDIT": "x"}); err == nil {
 		t.Error("LD_AUDIT should be rejected")
+	}
+	for _, key := range []string{"BASH_ENV=x", "=", ""} {
+		if err := checkEnvExtra(map[string]string{key: "y"}); err == nil {
+			t.Errorf("key %q should be rejected", key)
+		}
 	}
 	if err := checkEnvExtra(nil); err != nil {
 		t.Errorf("nil env should pass: %v", err)

@@ -218,13 +218,20 @@ func handleListMedia(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 
 	if recursive {
 		errStop := errors.New("stop: max_results reached")
-		walkErr := filepath.WalkDir(base, func(p string, d fs.DirEntry, walkErr error) error {
+		// WalkDir does not enter a root that is itself a symlink, which is how
+		// Termux exposes shared storage (~/storage/shared). Entries are still
+		// reported under base, the path the caller knows.
+		walkBase, err := pathsec.Resolve(base)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		walkErr := filepath.WalkDir(walkBase, func(p string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				// A base directory that cannot be read (a name that does not
 				// exist, a file) is reported to the caller; below it, entries
 				// we cannot stat (permission, a concurrent delete) are
 				// skipped.
-				if p == base {
+				if p == walkBase {
 					return walkErr
 				}
 				return nil
@@ -236,7 +243,7 @@ func handleListMedia(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 			if infoErr != nil {
 				return nil
 			}
-			if !appendEntry(p, d.Name(), info) {
+			if !appendEntry(base+strings.TrimPrefix(p, walkBase), d.Name(), info) {
 				return errStop
 			}
 			return nil

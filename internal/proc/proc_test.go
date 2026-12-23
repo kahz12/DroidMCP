@@ -70,6 +70,32 @@ func TestRunTimeoutWithOrphanHoldingStdout(t *testing.T) {
 	}
 }
 
+// A program that starts a daemon and ends well has succeeded, although the
+// daemon still holds its stdout.
+func TestRunSucceedsWithADaemonLeftRunning(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script  string
+		timeout time.Duration
+		code    int
+	}{
+		"ends well":                      {"printf hola; sleep 20 & exit 0", time.Minute, 0},
+		"timeout passes while it drains": {"printf hola; sleep 20 & exit 0", 500 * time.Millisecond, 0},
+		"ends with an error":             {"printf hola; sleep 20 & exit 4", time.Minute, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			res := run(t, tc.script, tc.timeout)
+			if res.ExitCode != tc.code || res.TimedOut || res.Stdout != "hola" || res.Stderr != "" {
+				t.Errorf("got %+v, want exit code %d", res, tc.code)
+			}
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
+				t.Errorf("the daemon held the call for %s", elapsed)
+			}
+		})
+	}
+}
+
 // Timeout or cancellation reaches the whole process group, so helpers the
 // child started are stopped too.
 func TestRunStopsTheProcessGroup(t *testing.T) {

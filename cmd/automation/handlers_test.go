@@ -108,6 +108,8 @@ func TestCreateTaskRejectsInvalidInput(t *testing.T) {
 		"missing cwd":         with("cwd", "/nonexistent/droidmcp"),
 		"cwd is a file":       with("cwd", file),
 		"linker env":          with("env_extra", map[string]any{"LD_PRELOAD": "/tmp/x.so"}),
+		"shell startup env":   with("env_extra", map[string]any{"BASH_ENV": "/tmp/x.sh"}),
+		"path env":            with("env_extra", map[string]any{"PATH": "/tmp"}),
 		"bad env name":        with("env_extra", map[string]any{"A=B": "x"}),
 		"name too long":       with("name", strings.Repeat("n", maxNameLen+1)),
 	} {
@@ -117,6 +119,19 @@ func TestCreateTaskRejectsInvalidInput(t *testing.T) {
 	}
 	if n := s.store.count(); n != 0 {
 		t.Fatalf("%d invalid tasks were stored", n)
+	}
+}
+
+// Clients serialize optional arguments left out as null.
+func TestCreateTaskWithNullInterval(t *testing.T) {
+	requireCommands(t, "cat")
+	withServer(t, "cat", time.UTC)
+	text, isErr := call(t, handleCreateTask, map[string]any{"script": "printf a | cat", "cron": "0 3 * * *", "interval_seconds": nil})
+	if isErr {
+		t.Errorf("a cron task with a null interval_seconds: %s", text)
+	}
+	if text, isErr := call(t, handleCreateTask, map[string]any{"script": "printf a | cat", "interval_seconds": nil}); !isErr {
+		t.Errorf("a task without a schedule was accepted: %s", text)
 	}
 }
 

@@ -214,23 +214,10 @@ func handleExtractText(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
-	doc.Find("script, style, iframe, noscript").Remove()
-
-	var text string
-	if selector == "" {
-		text = strings.TrimSpace(doc.Find("body").Text())
-		if text == "" {
-			// Pages without an explicit <body> still have a Text() value at root.
-			text = strings.TrimSpace(doc.Text())
-		}
-	} else {
-		sel := doc.Find(selector)
-		if sel.Length() == 0 {
-			return mcp.NewToolResultError(fmt.Sprintf("selector %q matched nothing", selector)), nil
-		}
-		text = strings.TrimSpace(sel.Text())
+	text, err := scopedText(doc, selector)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
-	text = strings.Join(strings.Fields(text), " ")
 
 	return core.JSONResult(textResult{
 		URL:       resp.URL,
@@ -265,7 +252,7 @@ func handleExtractLinks(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		abs := absoluteURL(resp.URL, href)
 		items = append(items, linkItem{
 			Href:  abs,
-			Text:  strings.TrimSpace(s.Text()),
+			Text:  pageText(s),
 			Rel:   s.AttrOr("rel", ""),
 			Title: s.AttrOr("title", ""),
 		})
@@ -298,11 +285,7 @@ func handleExtractTable(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	var tables [][]map[string]string
 	doc.Find(selector).Each(func(i int, tableHtml *goquery.Selection) {
 		var table []map[string]string
-		var headers []string
-
-		tableHtml.Find("thead tr").First().Find("th, td").Each(func(_ int, cellHtml *goquery.Selection) {
-			headers = append(headers, strings.TrimSpace(cellHtml.Text()))
-		})
+		headers := cellTexts(tableHtml.Find("thead tr").First())
 		hadThead := len(headers) > 0
 
 		rows := tableHtml.Find("tbody tr")
@@ -315,22 +298,20 @@ func handleExtractTable(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 
 		rows.Each(func(j int, rowHtml *goquery.Selection) {
 			if !hadThead && j == 0 {
-				rowHtml.Find("th, td").Each(func(_ int, cellHtml *goquery.Selection) {
-					headers = append(headers, strings.TrimSpace(cellHtml.Text()))
-				})
+				headers = cellTexts(rowHtml)
 				return
 			}
-			rowData := make(map[string]string)
-			rowHtml.Find("td").Each(func(k int, cellHtml *goquery.Selection) {
-				header := fmt.Sprintf("col%d", k)
-				if k < len(headers) {
-					header = headers[k]
-				}
-				rowData[header] = strings.TrimSpace(cellHtml.Text())
-			})
-			if len(rowData) > 0 {
-				table = append(table, rowData)
+			// A row of nothing but <th> is a heading inside the table.
+			if rowHtml.Find("td").Length() == 0 {
+				return
 			}
+			cells := cellTexts(rowHtml)
+			names := columnNames(headers, len(cells))
+			rowData := make(map[string]string, len(cells))
+			for k, text := range cells {
+				rowData[names[k]] = text
+			}
+			table = append(table, rowData)
 		})
 		if len(table) > 0 {
 			tables = append(tables, table)
@@ -452,22 +433,10 @@ func handleSearchInPage(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	if derr != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to parse HTML: %v", derr)), nil
 	}
-	doc.Find("script, style, iframe, noscript").Remove()
-
-	var text string
-	if selector == "" {
-		text = strings.TrimSpace(doc.Find("body").Text())
-		if text == "" {
-			text = strings.TrimSpace(doc.Text())
-		}
-	} else {
-		sel := doc.Find(selector)
-		if sel.Length() == 0 {
-			return mcp.NewToolResultError(fmt.Sprintf("selector %q matched nothing", selector)), nil
-		}
-		text = strings.TrimSpace(sel.Text())
+	text, err := scopedText(doc, selector)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
 	}
-	text = strings.Join(strings.Fields(text), " ")
 
 	locs := re.FindAllStringIndex(text, -1)
 	out := searchResult{

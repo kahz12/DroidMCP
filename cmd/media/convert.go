@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kahz12/droidmcp/internal/core"
+	"github.com/kahz12/droidmcp/internal/pathsec"
 	"github.com/kahz12/droidmcp/internal/proc"
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -34,9 +36,10 @@ var (
 
 // preflight validates a source/destination pair for the transform tools:
 // both resolve safely under root, name different files, the source exists as a
-// regular file, the destination holds no printf-style pattern, and the
-// destination's parent directory is created. On failure it
-// returns a ready error result; on success errResult is nil.
+// regular file, the destination holds no printf-style pattern and can be
+// replaced, and the destination's parent directory is created. The returned dst
+// is the file to replace: when the destination is a symlink, its target. On
+// failure it returns a ready error result; on success errResult is nil.
 func preflight(srcRel, dstRel string) (src, dst string, errResult *mcp.CallToolResult) {
 	src, err := securePath(srcRel)
 	if err != nil {
@@ -64,12 +67,29 @@ func preflight(srcRel, dstRel string) (src, dst string, errResult *mcp.CallToolR
 	if !info.Mode().IsRegular() {
 		return "", "", mcp.NewToolResultError("source is not a regular file")
 	}
-	// The destination must not be the source under another name (the same path,
-	// a hard link, or a symlink under root pointing back at it): ffmpeg opens
-	// the destination with -y (truncate) while still reading the input, which
-	// would destroy the source.
-	if dstInfo, statErr := os.Stat(dst); statErr == nil && os.SameFile(info, dstInfo) {
-		return "", "", mcp.NewToolResultError("source and destination are the same file")
+	if dstInfo, statErr := os.Stat(dst); statErr == nil {
+		// The destination must not be the source under another name (the same
+		// path, a hard link, or a symlink under root pointing back at it):
+		// converting a file onto itself would destroy the source.
+		if os.SameFile(info, dstInfo) {
+			return "", "", mcp.NewToolResultError("source and destination are the same file")
+		}
+		if !dstInfo.Mode().IsRegular() {
+			return "", "", mcp.NewToolResultError("destination exists and is not a regular file")
+		}
+		// Publishing by rename only needs write access to the directory, so a
+		// read-only destination must be refused explicitly, as an in-place write
+		// would have.
+		w, err := os.OpenFile(dst, os.O_WRONLY, 0)
+		if err != nil {
+			return "", "", mcp.NewToolResultError(err.Error())
+		}
+		_ = w.Close()
+		// Rename replaces a symlink instead of writing through it; use the link's
+		// target so the link keeps working (securePath already confined it).
+		if real, err := pathsec.Resolve(dst); err == nil {
+			dst = real
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return "", "", mcp.NewToolResultError(err.Error())
@@ -92,30 +112,18 @@ func handleConvertImage(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	// Check the external tool before preflight so a missing ffmpeg leaves no
-	// side effects (preflight creates the destination's parent directory).
-	if err := ensureTool(ffmpegBin(), installFFmpegHint); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	src, dst, errRes := preflight(source, destination)
-	if errRes != nil {
-		return errRes, nil
-	}
-	dstExisted := fileExists(dst)
-
-	args := []string{"-y", "-i", src}
+	var outArgs []string
 	if filter, ok := scaleFilter(width, height); ok {
-		args = append(args, "-vf", filter)
+		outArgs = append(outArgs, "-vf", filter)
 	}
 	// Quality only maps cleanly onto JPEG's -q:v; ignore it elsewhere so we do
 	// not pass a flag the target encoder would reject.
-	if q := req.GetInt("quality", 0); q > 0 && isJPEG(dst) {
-		args = append(args, "-q:v", strconv.Itoa(qualityToQV(q)))
+	if q := req.GetInt("quality", 0); q > 0 && isJPEG(destination) {
+		outArgs = append(outArgs, "-q:v", strconv.Itoa(qualityToQV(q)))
 	}
-	args = append(args, dst)
-
-	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
-	return renderMediaResult(res, "convert_image", source, destination, dst, dstExisted)
+	return runTransform(ctx, req, transform{
+		tool: "convert_image", source: source, destination: destination, outArgs: outArgs,
+	})
 }
 
 func handleThumbnail(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -142,25 +150,16 @@ func handleThumbnail(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 		return mcp.NewToolResultError("timestamp must be seconds (\"5\") or HH:MM:SS (\"00:00:05\")"), nil
 	}
 
-	// ffmpeg check before preflight: no side effects when the tool is missing.
-	if err := ensureTool(ffmpegBin(), installFFmpegHint); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	src, dst, errRes := preflight(source, destination)
-	if errRes != nil {
-		return errRes, nil
-	}
-	dstExisted := fileExists(dst)
-
-	// -ss before -i is input seeking (fast); harmless at 0 for still images.
-	args := []string{"-y", "-ss", timestamp, "-i", src, "-frames:v", "1"}
+	outArgs := []string{"-frames:v", "1"}
 	if filter, ok := scaleFilter(width, height); ok {
-		args = append(args, "-vf", filter)
+		outArgs = append(outArgs, "-vf", filter)
 	}
-	args = append(args, dst)
-
-	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
-	return renderMediaResult(res, "thumbnail", source, destination, dst, dstExisted)
+	return runTransform(ctx, req, transform{
+		tool: "thumbnail", source: source, destination: destination,
+		// -ss before -i is input seeking (fast); harmless at 0 for still images.
+		inArgs:  []string{"-ss", timestamp},
+		outArgs: outArgs,
+	})
 }
 
 func handleExtractAudio(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -181,29 +180,120 @@ func handleExtractAudio(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return mcp.NewToolResultError("bitrate must look like \"192k\" or \"320000\""), nil
 	}
 
-	// ffmpeg check before preflight: no side effects when the tool is missing.
+	outArgs := []string{"-vn", "-acodec", codec}
+	if codec != "copy" && bitrate != "" {
+		outArgs = append(outArgs, "-b:a", bitrate)
+	}
+	return runTransform(ctx, req, transform{
+		tool: "extract_audio", source: source, destination: destination, outArgs: outArgs,
+	})
+}
+
+// transform is one ffmpeg run from a source file to a destination file.
+// inArgs and outArgs are the options placed before -i and before the output.
+type transform struct {
+	tool, source, destination string
+	inArgs, outArgs           []string
+}
+
+// sourceFormats is ffmpeg's -format_whitelist for every source: the demuxers of
+// self-contained image, audio and video files. Playlists and manifests (hls,
+// concat, dash, imf, sdp, …) are left out because ffmpeg opens the files they
+// name wherever those are, which would carry media from outside DROIDMCP_ROOT
+// into it. The list has to be ffmpeg's own: it picks the demuxer by content, so
+// a file extension proves nothing.
+const sourceFormats = "" +
+	// Images.
+	"image2,image2pipe,apng,gif,ico,jpegxl_anim," +
+	"bmp_pipe,dds_pipe,dpx_pipe,exr_pipe,gem_pipe,gif_pipe,hdr_pipe,j2k_pipe,jpeg_pipe," +
+	"jpegls_pipe,jpegxl_pipe,pam_pipe,pbm_pipe,pcx_pipe,pfm_pipe,pgm_pipe,pgx_pipe,phm_pipe," +
+	"photocd_pipe,png_pipe,ppm_pipe,psd_pipe,qdraw_pipe,qoi_pipe,sgi_pipe,sunrast_pipe,svg_pipe," +
+	"tiff_pipe,webp_pipe,xbm_pipe,xpm_pipe,xwd_pipe," +
+	// Containers that hold video, audio or both.
+	"mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,live_flv,asf,mpeg,mpegts,mpegvideo,ogg," +
+	"rm,mxf,nut,nsv,wtv,ivf,swf,dv,dhav,gxf,yuv4mpegpipe," +
+	// Raw video streams.
+	"av1,obu,h261,h263,h264,hevc,vvc,evc,m4v,mjpeg,mjpeg_2000,vc1,vc1test,dirac,cavsvideo,avs2,avs3," +
+	// Audio.
+	"aac,ac3,ac4,eac3,aiff,amr,amrnb,amrwb,ape,au,caf,dsf,dts,dtshd,flac,gsm,iamf,loas,mlp,truehd," +
+	"mp3,mpc,mpc8,oma,qcp,qoa,spdif,tak,tta,voc,w64,wav,wv,xwma"
+
+// runTransform runs ffmpeg for t and publishes the result.
+//
+// ffmpeg writes into a temporary directory next to the destination, and the
+// file is renamed over the destination only once it is complete. ffmpeg opens
+// its output with truncation before it knows whether the conversion can work,
+// so writing in place would turn any failure or timeout into the loss of the
+// file that was already there.
+func runTransform(ctx context.Context, req mcp.CallToolRequest, t transform) (*mcp.CallToolResult, error) {
+	// Check the external tool before preflight so a missing ffmpeg leaves no
+	// side effects (preflight creates the destination's parent directory).
 	if err := ensureTool(ffmpegBin(), installFFmpegHint); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	src, dst, errRes := preflight(source, destination)
+	src, dst, errRes := preflight(t.source, t.destination)
 	if errRes != nil {
 		return errRes, nil
 	}
-	dstExisted := fileExists(dst)
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".droidmcp-media-*")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	// Same name as the destination: ffmpeg takes the output format from the
+	// extension, and its messages mention the file.
+	out := filepath.Join(tmp, filepath.Base(dst))
 
-	args := []string{"-y", "-i", src, "-vn"}
-	if codec == "copy" {
-		args = append(args, "-acodec", "copy")
-	} else {
-		args = append(args, "-acodec", codec)
-		if bitrate != "" {
-			args = append(args, "-b:a", bitrate)
+	args := append([]string{"-y"}, t.inArgs...)
+	args = append(args, "-format_whitelist", sourceFormats, "-i", src)
+	args = append(args, t.outArgs...)
+	args = append(args, out)
+	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
+
+	var failure string
+	if res.Failed() {
+		if strings.Contains(res.Stderr, "Format not on whitelist") {
+			failure = "the source is not a supported image, audio or video file (playlists are refused: they can name files outside the root)"
+		}
+	} else if err := publish(tmp, out, dst); err != nil {
+		failure = err.Error()
+	}
+	return renderMediaResult(res, t, failure)
+}
+
+// publish moves the finished output over dst, keeping the permissions of the
+// file it replaces.
+func publish(tmp, out, dst string) error {
+	info, err := os.Stat(out)
+	if err != nil || info.Size() == 0 {
+		// ffmpeg also exits 0 when nothing was selected, such as a timestamp past
+		// the end of the video.
+		return errors.New("ffmpeg produced no output")
+	}
+	if entries, err := os.ReadDir(tmp); err != nil {
+		return err
+	} else if len(entries) > 1 {
+		return errors.New("the destination format is written as several files, which is not supported")
+	}
+	if old, err := os.Stat(dst); err == nil && old.Mode().Perm() != info.Mode().Perm() {
+		if err := os.Chmod(out, old.Mode().Perm()); err != nil {
+			return err
 		}
 	}
-	args = append(args, dst)
-
-	res := runTool(ctx, ffmpegBin(), args, toolTimeout(req))
-	return renderMediaResult(res, "extract_audio", source, destination, dst, dstExisted)
+	// Flush to disk before the rename makes the file visible: otherwise a crash
+	// could leave an empty destination with the previous file already gone.
+	f, err := os.Open(out)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(out, dst)
 }
 
 // validateDims rejects negative or oversized pixel dimensions.
@@ -272,16 +362,15 @@ func toolTimeout(req mcp.CallToolRequest) time.Duration {
 
 // renderMediaResult turns a completed tool run into the JSON tool response.
 // Non-zero exit / timeout / cancel are surfaced as error results with a tail of
-// stderr (ffmpeg puts the useful diagnostics at the end). On failure, a partial
-// output file created by the failed run is removed — but never a file that
-// already existed before the call (see removePartialOutput).
-func renderMediaResult(res *proc.Result, tool, srcRel, dstRel, absDst string, dstExisted bool) (*mcp.CallToolResult, error) {
-	ok := !res.Failed()
+// stderr (ffmpeg puts the useful diagnostics at the end), and so is a failure
+// that the run itself does not show, explained in "error".
+func renderMediaResult(res *proc.Result, t transform, failure string) (*mcp.CallToolResult, error) {
+	ok := !res.Failed() && failure == ""
 	out := map[string]any{
 		"ok":          ok,
-		"tool":        tool,
-		"source":      srcRel,
-		"destination": dstRel,
+		"tool":        t.tool,
+		"source":      t.source,
+		"destination": t.destination,
 		"exit_code":   res.ExitCode,
 		"duration_ms": res.DurationMs,
 	}
@@ -294,37 +383,16 @@ func renderMediaResult(res *proc.Result, tool, srcRel, dstRel, absDst string, ds
 	if res.Truncated {
 		out["truncated"] = true
 	}
+	if failure != "" {
+		out["error"] = failure
+	}
 	if !ok {
-		if removePartialOutput(absDst, dstExisted) {
-			out["partial_output_removed"] = true
-		}
 		out["stderr"] = tailString(res.Stderr, 2000)
 		body, _ := json.Marshal(out)
 		return mcp.NewToolResultError(string(body)), nil
 	}
 	body, _ := json.Marshal(out)
 	return mcp.NewToolResultText(string(body)), nil
-}
-
-// fileExists reports whether path exists (regardless of type).
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-// removePartialOutput deletes the output a failed ffmpeg run may have left
-// behind, and reports whether a file was actually removed. It only acts when
-// the destination did not exist before the run: a pre-existing file may be the
-// user's data (already clobbered by ffmpeg -y, which we cannot undo), and
-// deleting it too would compound the damage.
-func removePartialOutput(absDst string, dstExisted bool) bool {
-	if dstExisted || absDst == "" {
-		return false
-	}
-	if !fileExists(absDst) {
-		return false
-	}
-	return os.Remove(absDst) == nil
 }
 
 // tailString returns the last n characters of s (rune-safe), so an error

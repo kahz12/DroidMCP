@@ -32,6 +32,11 @@ func TestRejectFileAccessSQL(t *testing.T) {
 		"VACUUM \"main\" INTO '/tmp/copy.db'",
 		"[t]; ATTACH '/tmp/x.db' AS o",
 		"'t'; ATTACH '/tmp/x.db' AS o",
+		"\ufeffATTACH '/tmp/x.db' AS o",
+		"SELECT 1; \ufeffATTACH '/tmp/x.db' AS o",
+		"SELECT 1;\ufeff\ufeff ATTACH '/tmp/x.db' AS o",
+		"VACUUM \ufeffINTO '/tmp/copy.db'",
+		"\ufeffVACUUM main \ufeffINTO '/tmp/copy.db'",
 	}
 	for _, sql := range rejected {
 		if err := rejectFileAccessSQL(sql); err == nil {
@@ -54,6 +59,8 @@ func TestRejectFileAccessSQL(t *testing.T) {
 		"EXPLAIN ATTACH '/tmp/x.db' AS o",
 		"",
 		"SELECT 1;\x00ATTACH '/tmp/x.db' AS o",
+		"\ufeffSELECT 1",
+		"SELECT a\ufeffattach FROM t",
 	}
 	for _, sql := range allowed {
 		if err := rejectFileAccessSQL(sql); err != nil {
@@ -85,6 +92,8 @@ func TestSQLToolsCannotReachFilesOutsideRoot(t *testing.T) {
 		for _, sql := range []string{
 			"SELECT 1; ATTACH DATABASE '" + outside + "' AS o",
 			"SELECT 1; VACUUM INTO '" + copyPath + "'",
+			"SELECT 1; \ufeffATTACH DATABASE '" + outside + "' AS o; CREATE TABLE o.x(a)",
+			"SELECT 1; VACUUM \ufeffINTO '" + copyPath + "'",
 		} {
 			if name == "execute" {
 				sql = sql[len("SELECT 1; "):]

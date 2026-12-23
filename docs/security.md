@@ -39,16 +39,18 @@ Mitigations the codebase currently implements:
 | Logging | `slog`-based, with credential redaction in attribute keys (`api_key`, `token`, `password`, …). |
 | `mcp-filesystem` | Requires an explicit `DROIDMCP_ROOT` and an API key. `securePath` rejects absolute paths and `..` traversal, then resolves symlinks and re-checks so a symlink under the root cannot point outside it — including a dangling symlink, whose not-yet-existing target would otherwise be created outside the root by a write. A `DROIDMCP_ROOT` of `/` is refused at startup (filesystem, media and sqlite). `copy_file` compares real locations, so a directory cannot be copied into or over itself through a symlink alias. `delete_file` and `move_file` refuse the root itself. Error messages from filesystem, media and sqlite name paths relative to the root, so they never disclose where it lives on the device. |
 | `mcp-scraper` | Anti-SSRF: rejects RFC1918 / loopback / link-local by default (override with `DROIDMCP_SCRAPER_ALLOW_PRIVATE=1`), validated at the URL, on every redirect, and on the concrete resolved IP the socket dials (closes DNS rebinding). `HTTP_PROXY`/`HTTPS_PROXY` are ignored, so that last check always sees the target. |
-| `mcp-termux` `run_command` | `env_extra` rejects dynamic-linker overrides (`LD_*`, `DYLD_*`) so a caller cannot `LD_PRELOAD` past the command allowlist. |
+| `mcp-termux` `run_command` | `env_extra` rejects `PATH` and the variables that make a program run other code (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`), so a caller cannot use them to get past the command allowlist. |
+| Child processes | Every program a server starts gets the server's environment without the variables whose names look like credentials (`DROIDMCP_*_KEY`, `GITHUB_TOKEN`, …), so its output cannot hand them to the model. |
+| `mcp-media` | ffmpeg opens sources with a fixed list of formats that leaves out playlists and scripts (`hls`, `concat`, …), which name other files to read. Output goes to a temporary file that replaces the destination only when the run succeeds. |
 | `mcp-network` | Refuses public targets by default (override with `DROIDMCP_NETWORK_ALLOW_PUBLIC=1`). |
-| `mcp-termux` | Mandatory allowlist via `DROIDMCP_TERMUX_ALLOWLIST=cmd1,cmd2,…` — no allow-all default; `*` opts into it explicitly (with a startup warning). `install_pkg` quotes the package name (`pkg install -- <name>`); `termux_sms_send` validates recipients and passes the body on stdin, like `mcp-sms`; `read_env` withholds credential-looking variables. |
+| `mcp-termux` | Mandatory allowlist via `DROIDMCP_TERMUX_ALLOWLIST=cmd1,cmd2,…` — no allow-all default; `*` opts into it explicitly (with a startup warning). `install_pkg` accepts only a package name (no paths, `.deb` files or apt modifiers) and passes it after `--`; `termux_sms_send` validates recipients and passes the body on stdin, like `mcp-sms`; `read_env` withholds credential-looking variables. |
 | Every server | `DROIDMCP_<SERVER>_DISABLED_TOOLS` removes tools before the server starts; an unknown name refuses to start, so a typo cannot leave a tool enabled. `DROIDMCP_<SERVER>_RATE_LIMITS` caps calls per tool or per server over a sliding window, on every transport; the SMS-sending tools are capped at 10 per hour by default. |
 | `mcp-clipboard` | All inputs piped via stdin, never embedded in shell arguments. |
 | `mcp-sqlite` | Requires `DROIDMCP_ROOT` + an API key; values bind as `?` parameters; `describe_table` validates the table name against the schema before quoting it; the read tools (`query`, `list_tables`, `describe_table`, `export_csv`) run on a `mode=ro` connection so the engine rejects any write, even one stacked after a `SELECT` or fronted by a CTE. `ATTACH DATABASE` and `VACUUM … INTO` are rejected by every SQL tool (`query`, `execute`, `export_csv`): they take a file path from the SQL text and would read or write files outside the root. |
 | `mcp-contacts` | Read-only. The `termux-contact-list` backend takes no arguments; every filter (`query`, `name`, `number`) is applied in memory, so no caller-supplied text reaches a command line — there is no argument-injection surface. Dev mode is allowed on loopback, but a key is recommended because the address book is personal data. |
-| `mcp-sms` | Highest-privilege Termux:API server — no dev mode (refuses to start unkeyed), since reading exposes OTP/2FA codes and `send_sms` dispatches a real, billable, irreversible message. `send_sms` recipients are validated against `^\+?[0-9]{3,}$` and passed as a single argv element; the body is delivered on **stdin**, never as an argument, so message content cannot be parsed as an option or reach a shell. `list_sms`/`search_sms` build argv only from a validated `type` enum and integers; search filtering is in-memory. |
+| `mcp-sms` | Highest-privilege Termux:API server — no dev mode (refuses to start unkeyed), since reading exposes OTP/2FA codes and `send_sms` dispatches a real, billable, irreversible message. `send_sms` recipients are validated against `^\+?[0-9]{3,}$`, limited to 10 per call (the rate limit counts calls) and passed as a single argv element; the body is delivered on **stdin**, never as an argument, so message content cannot be parsed as an option or reach a shell. `list_sms`/`search_sms` build argv only from a validated `type` enum and integers; search filtering is in-memory. |
 | `mcp-llm-proxy` | The inverse of the scraper's problem: the destination is fixed by the operator (`DROIDMCP_OLLAMA_HOST`) and is never taken from a tool argument, so a calling model cannot redirect its own prompts. The resolved address must be loopback / RFC1918 / link-local / CGNAT or the server refuses to start; sending prompts to a public host takes an explicit `DROIDMCP_LLMPROXY_ALLOW_REMOTE=1`. That policy is enforced three times, since a single startup check is not enough: on the configured address, again on the concrete post-resolution IP at dial time (`net.Dialer.Control`, closing the re-resolution window for a hostname), and by refusing every redirect (Go replays the request body on a 307, so a `Location` header would otherwise forward the prompt verbatim to an unvetted host). The transport also ignores `HTTP_PROXY` so no proxy can divert traffic past those checks, responses are capped at 32 MiB, and no subprocess is ever spawned. Dev mode is allowed: it reads no device data and writes nothing. |
-| `mcp-automation` | Unattended, scheduled command execution, so no dev mode and no allow-all default: it refuses to start without a key and without `DROIDMCP_AUTOMATION_ALLOWLIST`. Scripts run in an embedded shell interpreter (mvdan.cc/sh), not the system `sh`, and every external command — in pipes, `$(…)`, `<(…)`, background jobs, `eval`, sourced files — is checked against the allowlist when it starts; a refusal stops the run. Allowlisted names resolve through the server's `PATH`, not the script's; absolute paths must be listed exactly. Scripts cannot set `LD_*`/`DYLD_*` (inherited values pass unchanged) nor write files through redirections (only `/dev/null`). Runs have a timeout, capped output, and SIGTERM to their process group (then SIGKILL to the command) on timeout, task deletion or shutdown. See [below](#mcp-automation-scheduled-scripts). |
+| `mcp-automation` | Unattended, scheduled command execution, so no dev mode and no allow-all default: it refuses to start without a key and without `DROIDMCP_AUTOMATION_ALLOWLIST`. Scripts run in an embedded shell interpreter (mvdan.cc/sh), not the system `sh`, and every external command — in pipes, `$(…)`, `<(…)`, background jobs, `eval`, sourced files — is checked against the allowlist when it starts; a refusal stops the run. Allowlisted names resolve through the server's `PATH`, not the script's; absolute paths must be listed exactly. Scripts cannot hand a command `LD_*`, `DYLD_*`, `BASH_ENV` and similar variables (inherited values pass unchanged), nor see the server's credentials in the environment, nor write files through redirections (only `/dev/null`). Runs have a timeout, capped output, and SIGTERM to their process group (then SIGKILL to the command) on timeout, task deletion or shutdown. See [below](#mcp-automation-scheduled-scripts). |
 | `mcp-calendar` | Holds a CalDAV account's password and can create, change and delete its events, so no dev mode. The server address comes only from `DROIDMCP_CALDAV_URL`; tool arguments pick calendars and events on it, and an event id must be a clean path inside one of the account's calendars. Plain `http` is refused outside the local network, credentials are refused inside the URL, and redirects to another host or scheme are not followed. Changes and deletions are conditional on the ETag read (`If-Match`), creations on the event not existing (`If-None-Match: *`). Responses are capped at 32 MiB. See [below](#mcp-calendar-a-caldav-account). |
 
 Known gaps that operators should keep in mind:
@@ -248,10 +250,12 @@ Older entries are evicted FIFO when either cap is reached.
 ## `mcp-termux` allowlist
 
 `mcp-termux` exposes `run_command`, which is effectively a remote
-shell. Three safeguards exist:
+shell. These safeguards exist:
 
-- `install_pkg` quotes the package name (`pkg install -- <name>`) so
-  flags injected via the package field cannot reach `pkg`.
+- `install_pkg` accepts only what is syntactically a package name and
+  passes it after `--`. Apt reads more than names in that position: a
+  path to a local `.deb`, whose install scripts would run outside the
+  allowlist, or `name-`, which removes the package.
 - `DROIDMCP_TERMUX_ALLOWLIST` lists the top-level commands
   `run_command` may start, and it is mandatory — the server refuses to
   start without it:
@@ -285,11 +289,18 @@ shell. Three safeguards exist:
   as a word) with `[REDACTED]`. The server's environment usually holds
   its own key and often `GITHUB_TOKEN`; a model reading them could be
   steered into leaking them.
-- `run_command`'s `env_extra` refuses dynamic-linker overrides
-  (`LD_*`, `DYLD_*`): otherwise a caller could `LD_PRELOAD` arbitrary
-  code into an allowlisted, benign binary and sidestep the allowlist.
-  An operator that genuinely needs such a variable can set it in the
-  server's own environment, which the child still inherits.
+- `run_command` starts programs without the variables `read_env`
+  redacts, so allowlisting `env`, or any program that prints its
+  environment, does not expose them. This covers the environment the
+  child receives, not files: a program that can read
+  `/proc/<pid>/environ` or the operator's own configuration still can.
+- `run_command`'s `env_extra` refuses the variables that can make an
+  allowlisted, benign program run other code: the dynamic linker's
+  (`LD_*`, `DYLD_*`), those a shell reads at startup (`BASH_ENV`, `ENV`,
+  `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`; many Termux commands are shell
+  scripts) and `PATH`. An operator that genuinely needs such a variable
+  can set it in the server's own environment, which the child still
+  inherits.
 
 Even so, keep in mind the allowlist is a coarse control: many
 legitimately-allowlisted programs (`sh`, `python`, `find`, `git`) can
@@ -330,10 +341,16 @@ created it. The server is therefore stricter by construction.
   own `PATH`, but an allowlisted name is always looked up with the
   server's, so `PATH=/tmp/evil:$PATH; jq` still runs the real `jq`. A
   command given by path runs only if that exact absolute path is listed.
-- **No linker overrides.** If a command would start with an `LD_*` or
-  `DYLD_*` variable that differs from the server's own environment, the
+- **No variables that load code.** If a command would start with an
+  `LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS` or
+  `BASHOPTS` variable that differs from the server's own environment, the
   run is refused; unsetting one is allowed. Termux's own `LD_PRELOAD`
-  for `termux-exec` is inherited unchanged.
+  for `termux-exec` is inherited unchanged, and commands always get the
+  server's `PATH`.
+- **No credentials in the environment.** Variables whose names look like
+  credentials are left out of the script's environment, and redirections
+  cannot read `/proc/<pid>/environ`. An allowlisted program that reads
+  files, such as `cat`, still can.
 - **No file writes through the shell.** Redirections that open a file
   for writing (`>`, `>>`, `&>`, `>|`, `<>`) are refused except into
   `/dev/null`. A redirection is not a command, so the allowlist cannot

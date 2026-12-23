@@ -9,7 +9,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,13 +85,13 @@ func registerTools(s *core.DroidServer) {
 		mcp.WithArray("args", mcp.WithStringItems(),
 			mcp.Description("Arguments, one per element (preserves spaces and metacharacters in each arg)")),
 		mcp.WithString("cwd", mcp.Description("Working directory for the child process")),
-		mcp.WithObject("env_extra", mcp.Description("Extra environment variables to set on top of the parent env. Dynamic-linker overrides (LD_*, DYLD_*) are rejected.")),
+		mcp.WithObject("env_extra", mcp.Description("Extra environment variables to set on top of the parent env. The server's own credentials are not passed on. PATH and variables that load code (LD_*, DYLD_*, BASH_ENV, ENV, ...) are rejected.")),
 		mcp.WithNumber("timeout_seconds", mcp.Description("Per-call timeout. Default 30s, max 300s.")),
 	), handleRunCommand)
 
 	addTool(mcp.NewTool("install_pkg",
 		mcp.WithDescription("Install a package via pkg install -y"),
-		mcp.WithString("package", mcp.Required(), mcp.Description("Package name")),
+		mcp.WithString("package", mcp.Required(), mcp.Description("Name of one package in the configured repositories, e.g. openssh")),
 		mcp.WithNumber("timeout_seconds", mcp.Description("Per-call timeout. Default 30s, max 300s.")),
 	), handleInstallPkg)
 
@@ -137,7 +139,7 @@ func registerTools(s *core.DroidServer) {
 
 	addTool(mcp.NewTool("termux_sms_send",
 		mcp.WithDescription("Send a real SMS. Requires SMS permission for Termux:API."),
-		mcp.WithString("number", mcp.Required(), mcp.Description("Recipient phone number(s): digits with an optional leading +, comma-separated")),
+		mcp.WithString("number", mcp.Required(), mcp.Description("Recipient phone number(s): digits with an optional leading +, comma-separated, at most 10")),
 		mcp.WithString("text", mcp.Required(), mcp.Description("Message body, at most 4000 characters")),
 	), handleSMSSend)
 
@@ -165,12 +167,30 @@ func handleRunCommand(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTo
 	return runAndRender(ctx, opts)
 }
 
+// packageName is Debian's syntax for a package name. It leaves out what apt also
+// accepts in place of a name: a path to a local .deb, whose maintainer scripts
+// would run outside the allowlist, "name=version", "name/release" and search
+// patterns.
+var packageName = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]+$`)
+
+// checkPackageName rejects anything apt would not read as "install this
+// package from the repositories". A trailing "-" asks apt to remove the
+// package, and pkg's -y would confirm it.
+func checkPackageName(name string) error {
+	if !packageName.MatchString(name) || strings.HasSuffix(name, "-") || strings.HasSuffix(name, ".deb") {
+		return fmt.Errorf("%q is not a package name: use lowercase letters, digits, '+', '.' and '-', starting with a letter or digit and not ending in '-' or '.deb'", name)
+	}
+	return nil
+}
+
 func handleInstallPkg(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	pkgName, err := req.RequireString("package")
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	// `--` prevents pkg from interpreting a name beginning with `-` as a flag.
+	if err := checkPackageName(pkgName); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
 	return runAndRender(ctx, execOptions{
 		Command: "pkg",
 		Args:    []string{"install", "-y", "--", pkgName},

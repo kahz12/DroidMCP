@@ -35,7 +35,8 @@ type Options struct {
 	Args []string
 	// Dir is the working directory; empty means the server's.
 	Dir string
-	// Env is the child's environment; nil means the server's.
+	// Env is the child's environment; nil means Environ(), the server's without
+	// its credentials.
 	Env []string
 	// Stdin feeds the child's standard input; nil means none.
 	Stdin io.Reader
@@ -75,6 +76,9 @@ func Run(ctx context.Context, o Options) *Result {
 	cmd := exec.CommandContext(cctx, o.Name, o.Args...)
 	cmd.Dir = o.Dir
 	cmd.Env = o.Env
+	if cmd.Env == nil {
+		cmd.Env = Environ()
+	}
 	cmd.Stdin = o.Stdin
 	stdout := NewCappedBuffer(o.MaxBytes)
 	stderr := NewCappedBuffer(o.MaxBytes)
@@ -107,9 +111,16 @@ func Run(ctx context.Context, o Options) *Result {
 	}
 	if waitErr != nil {
 		var ee *exec.ExitError
-		if errors.As(waitErr, &ee) {
+		switch {
+		case errors.As(waitErr, &ee):
 			res.ExitCode = ee.ExitCode()
-		} else {
+		case errors.Is(waitErr, exec.ErrWaitDelay):
+			// The program itself ended with status 0, before any timeout. Something
+			// it left running, such as a daemon, still held its output, and Wait
+			// gave up on that after WaitDelay.
+			res.ExitCode = cmd.ProcessState.ExitCode()
+			res.TimedOut, res.Cancelled = false, false
+		default:
 			res.ExitCode = -1
 			if res.Stderr != "" {
 				res.Stderr += "\n"

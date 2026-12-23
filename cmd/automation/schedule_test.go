@@ -104,6 +104,84 @@ func TestCronNextAcrossDaylightSaving(t *testing.T) {
 	}
 }
 
+// nextWithin fails the test if next does not return: a step that stays on the
+// same time would otherwise hold the test until go test's own timeout.
+func nextWithin(t *testing.T, spec *cronSpec, from time.Time, loc *time.Location) time.Time {
+	t.Helper()
+	done := make(chan time.Time, 1)
+	go func() { done <- spec.next(from, loc) }()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(10 * time.Second):
+		t.Fatalf("next(%v) in %v does not end", from, loc)
+		return time.Time{}
+	}
+}
+
+// Around every clock change, in zones on both sides of UTC, next ends and
+// returns the first matching minute. The zones cover changes at 02:00, at
+// midnight (Santiago, Havana, Cairo), at 01:00 UTC, and one of half an hour
+// (Lord Howe). The year is a past one so that new time zone rules cannot alter
+// it.
+func TestCronNextAroundClockChanges(t *testing.T) {
+	exprs := []string{"* * * * *", "*/7 * * * *", "0,30,59 * * * *", "30 2 * * *", "0 0 * * *", "0 8 * * *", "0 0 1 * *", "15 1 * * sun"}
+	for _, zone := range []string{
+		"America/New_York", "America/Santiago", "America/Havana", "Atlantic/Azores",
+		"Europe/Madrid", "Africa/Cairo", "Australia/Lord_Howe",
+	} {
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offset := func(at time.Time) int { _, o := at.In(loc).Zone(); return o }
+		changes := 0
+		end := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		for hour := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC); hour.Before(end); hour = hour.Add(time.Hour) {
+			before, after := offset(hour.Add(-time.Hour)), offset(hour)
+			if before == after {
+				continue
+			}
+			changes++
+			for _, expr := range exprs {
+				spec, err := parseCron(expr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for from := hour.Add(-3 * time.Hour); from.Before(hour.Add(2 * time.Hour)); from = from.Add(13 * time.Minute) {
+					got := nextWithin(t, spec, from, loc)
+					if !got.After(from) {
+						t.Fatalf("%s %q: next(%v) = %v, not later", zone, expr, from.In(loc), got)
+					}
+					// Going back repeats wall times, which fire once by design, so
+					// only the change forward has a single right answer.
+					if after < before {
+						continue
+					}
+					if want := firstMatch(spec, from, loc); !got.Equal(want) {
+						t.Errorf("%s %q: next(%v) = %v, want %v", zone, expr, from.In(loc), got, want)
+					}
+				}
+			}
+		}
+		if changes != 2 {
+			t.Errorf("%s: %d clock changes seen, want 2", zone, changes)
+		}
+	}
+}
+
+// firstMatch walks forward one minute at a time in absolute time.
+func firstMatch(c *cronSpec, from time.Time, loc *time.Location) time.Time {
+	at := from.In(loc).Truncate(time.Minute)
+	for {
+		at = at.Add(time.Minute)
+		if c.month&(1<<uint(at.Month())) != 0 && c.dayMatches(at) &&
+			c.hour&(1<<uint(at.Hour())) != 0 && c.minute&(1<<uint(at.Minute())) != 0 {
+			return at
+		}
+	}
+}
+
 func TestParseScheduleRequiresExactlyOne(t *testing.T) {
 	if _, err := parseSchedule("", 0, time.UTC); err == nil {
 		t.Error("accepted no schedule")
@@ -137,5 +215,27 @@ func TestIntervalNextKeepsPhase(t *testing.T) {
 	}
 	if got := s.next(prev, time.Time{}); !got.Equal(prev.Add(time.Hour)) {
 		t.Errorf("first run = %v, want one interval after now", got)
+	}
+}
+
+// A monotonic reading in a fire time would make time.Now().After compare
+// monotonic clocks, which do not advance while the phone is suspended.
+func TestNextHasNoMonotonicReading(t *testing.T) {
+	every, err := parseSchedule("", time.Hour, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cron, err := parseSchedule("0 * * * *", 0, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	first := every.next(now, time.Time{})
+	for name, got := range map[string]time.Time{
+		"interval": first, "interval, later": every.next(first.Add(time.Minute), first), "cron": cron.next(now, time.Time{}),
+	} {
+		if got != got.Round(0) {
+			t.Errorf("%s: %v has a monotonic reading", name, got)
+		}
 	}
 }

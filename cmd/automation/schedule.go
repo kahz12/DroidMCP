@@ -43,7 +43,12 @@ func parseSchedule(cronExpr string, every time.Duration, loc *time.Location) (sc
 // so a restart or a late tick does not drift the task (one created at 10:17
 // with a one-hour interval keeps firing at :17). The zero time means the
 // schedule never fires (e.g. cron "0 0 30 2 *").
+//
+// The result carries no monotonic clock reading, so comparing it with time.Now
+// compares wall-clock times. Android stops the monotonic clock while the phone
+// is suspended, and an interval measured on it would stretch by that long.
 func (s schedule) next(now, prev time.Time) time.Time {
+	now = now.Round(0)
 	if s.cron != nil {
 		return s.cron.next(now, s.loc)
 	}
@@ -181,6 +186,11 @@ func (f cronField) value(s string) (int, error) {
 // time if nothing matches within five years. It jumps a whole month, day or
 // hour at a time when that field does not match, so it never walks minutes
 // across a gap.
+//
+// Every step has to end up later than t. When the wall time it aims for does not
+// exist, because the clocks go forward over it, time.Date answers with one an
+// hour to either side: west of UTC the earlier one, which can be t itself.
+// Those steps move on in absolute time instead, past the missing hour.
 func (c *cronSpec) next(t time.Time, loc *time.Location) time.Time {
 	t = t.In(loc)
 	start := t
@@ -189,13 +199,13 @@ func (c *cronSpec) next(t time.Time, loc *time.Location) time.Time {
 	for t.Before(limit) {
 		switch {
 		case c.month&(1<<uint(t.Month())) == 0:
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc)
+			t = laterOf(time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, loc), nextHour(t))
 		case !c.dayMatches(t):
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc)
+			t = laterOf(time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc), nextHour(t))
 		case c.hour&(1<<uint(t.Hour())) == 0:
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc)
+			t = laterOf(time.Date(t.Year(), t.Month(), t.Day(), t.Hour()+1, 0, 0, 0, loc), nextHour(t))
 		case c.minute&(1<<uint(t.Minute())) == 0:
-			t = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute()+1, 0, 0, loc)
+			t = laterOf(time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute()+1, 0, 0, loc), t.Add(time.Minute))
 		case !t.After(start):
 			// A daylight-saving fall-back can map a wall time back to before
 			// start; step forward in absolute time instead.
@@ -205,6 +215,19 @@ func (c *cronSpec) next(t time.Time, loc *time.Location) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// nextHour returns the first full hour after t in absolute time. t has no
+// seconds.
+func nextHour(t time.Time) time.Time {
+	return t.Add(time.Duration(60-t.Minute()) * time.Minute)
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 func (c *cronSpec) dayMatches(t time.Time) bool {

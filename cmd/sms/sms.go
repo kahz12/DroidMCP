@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/phone"
@@ -62,6 +63,9 @@ func handleSearchSMS(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	number := strings.TrimSpace(req.GetString("number", ""))
 	if query == "" && number == "" {
 		return mcp.NewToolResultError("provide at least one of `query` or `number`"), nil
+	}
+	if number != "" && !strings.ContainsFunc(number, isLetterOrDigit) {
+		return mcp.NewToolResultError("`number` must contain digits, or letters for a named sender such as \"BBVA\""), nil
 	}
 	smsType := strings.ToLower(strings.TrimSpace(req.GetString("type", "all")))
 	if smsType == "" {
@@ -165,23 +169,39 @@ func parseMessages(stdout string) ([]map[string]any, error) {
 }
 
 // filterMessages keeps messages matching every supplied criterion: `query` is a
-// case-insensitive substring of the body, `number` matches the address once
-// formatting is stripped from both sides.
+// case-insensitive substring of the body, `number` a substring of the address
+// (see senderMatcher).
 func filterMessages(msgs []map[string]any, query, number string) []map[string]any {
 	q := strings.ToLower(query)
-	qn := normalizeNumber(number)
+	fromSender := senderMatcher(number)
 	out := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
 		if query != "" && !strings.Contains(strings.ToLower(msgString(m, "body")), q) {
 			continue
 		}
-		if number != "" && !strings.Contains(normalizeNumber(msgString(m, "number")), qn) {
+		if number != "" && !fromSender(msgString(m, "number")) {
 			continue
 		}
 		out = append(out, m)
 	}
 	return out
 }
+
+// senderMatcher returns the test for one `number` argument. Phone numbers are
+// compared with the formatting stripped from both sides. Banks and
+// verification services send from a name instead ("BBVA", "INFO24"), and
+// stripping one leaves few digits or none, which would match other people's
+// numbers, so anything with a letter in it is compared as text, ignoring case.
+func senderMatcher(number string) func(address string) bool {
+	if strings.ContainsFunc(number, unicode.IsLetter) {
+		want := strings.ToLower(number)
+		return func(address string) bool { return strings.Contains(strings.ToLower(address), want) }
+	}
+	want := normalizeNumber(number)
+	return func(address string) bool { return strings.Contains(normalizeNumber(address), want) }
+}
+
+func isLetterOrDigit(r rune) bool { return unicode.IsLetter(r) || (r >= '0' && r <= '9') }
 
 // msgString reads a field from a decoded message as a string, tolerating the
 // numeric or boolean types JSON may hand back.

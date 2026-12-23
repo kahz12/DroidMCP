@@ -11,6 +11,9 @@ import (
 // DROIDMCP_ROOT.
 var errFileAccessSQL = errors.New("ATTACH and VACUUM INTO are not allowed: they read or write files outside the root confinement")
 
+// utf8BOM is U+FEFF, the byte order mark, in UTF-8.
+const utf8BOM = "\xef\xbb\xbf"
+
 // rejectFileAccessSQL scans every statement in sqlText and rejects ATTACH and
 // VACUUM ... INTO. It applies to query and export_csv as well as execute: the
 // driver runs stacked statements even on a mode=ro handle, and ATTACH can read
@@ -18,7 +21,7 @@ var errFileAccessSQL = errors.New("ATTACH and VACUUM INTO are not allowed: they 
 // anywhere.
 //
 // The scan follows SQLite's own lexing (quoted strings and identifiers,
-// comments, ';' separators, a NUL ending the text) so a keyword hidden after a
+// comments, ';' separators, byte order marks, a NUL ending the text) so a keyword hidden after a
 // comment or a quoted ';' is still found at the start of its statement.
 //
 // This is deliberately a statement scan and not SQLITE_LIMIT_ATTACHED=0 on the
@@ -49,59 +52,111 @@ func rejectFileAccessSQL(sqlText string) error {
 		return nil
 	}
 
-	s := sqlText
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == 0:
-			// SQLite stops at the first NUL byte.
+	for i := 0; i < len(sqlText); {
+		kind, end := nextToken(sqlText, i)
+		switch kind {
+		case tokenEnd:
 			return endStatement()
-		case c == ';':
+		case tokenSemicolon:
 			if err := endStatement(); err != nil {
 				return err
 			}
-			i++
-		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			end := strings.Index(s[i+2:], "*/")
-			if end < 0 {
-				return endStatement()
-			}
-			i += 2 + end + 2
-		case c == '\'' || c == '"' || c == '`':
-			i = skipQuoted(s, i, c)
+		case tokenQuoted:
 			if first == "" {
 				// A quoted token cannot be a keyword; mark the statement as
 				// started so a later ATTACH in the same statement is not
 				// taken for its first word.
 				first = "\x00"
 			}
-		case c == '[':
-			end := strings.IndexByte(s[i+1:], ']')
-			if end < 0 {
-				return endStatement()
-			}
-			i += end + 2
-			if first == "" {
-				first = "\x00"
-			}
-		case isWordByte(c):
-			j := i
-			for j < len(s) && isWordByte(s[j]) {
-				j++
-			}
-			if err := onWord(strings.ToUpper(s[i:j])); err != nil {
+		case tokenWord:
+			if err := onWord(strings.ToUpper(sqlText[i:end])); err != nil {
 				return err
 			}
-			i = j
-		default:
-			i++
 		}
+		i = end
 	}
 	return endStatement()
+}
+
+// soleStatement returns sqlText without its closing ';' and whatever follows
+// it, when that is only blanks and comments. ok is false for a text that holds
+// more than one statement.
+func soleStatement(sqlText string) (stmt string, ok bool) {
+	end := -1
+	for i := 0; i < len(sqlText); {
+		kind, next := nextToken(sqlText, i)
+		if kind == tokenEnd || kind == tokenSemicolon {
+			if end < 0 {
+				end = i
+			}
+			if kind == tokenEnd {
+				break
+			}
+		} else if kind != tokenBlank && end >= 0 {
+			return "", false
+		}
+		i = next
+	}
+	if end < 0 {
+		end = len(sqlText)
+	}
+	return sqlText[:end], true
+}
+
+type tokenKind int
+
+const (
+	tokenEnd       tokenKind = iota // SQLite reads nothing from here on
+	tokenBlank                      // white space, a comment or a byte order mark
+	tokenSemicolon                  // ends a statement
+	tokenQuoted                     // a quoted string or identifier
+	tokenWord                       // a keyword, bare identifier or number
+	tokenOther                      // punctuation
+)
+
+// nextToken returns the kind of the token that starts at s[i] and the index
+// just past it.
+func nextToken(s string, i int) (kind tokenKind, end int) {
+	c := s[i]
+	switch {
+	case c == 0:
+		// SQLite stops at the first NUL byte.
+		return tokenEnd, len(s)
+	case c == ';':
+		return tokenSemicolon, i + 1
+	case isSpaceByte(c):
+		return tokenBlank, i + 1
+	case strings.HasPrefix(s[i:], "--"):
+		for i < len(s) && s[i] != '\n' {
+			i++
+		}
+		return tokenBlank, i
+	case strings.HasPrefix(s[i:], "/*"):
+		n := strings.Index(s[i+2:], "*/")
+		if n < 0 {
+			return tokenEnd, len(s)
+		}
+		return tokenBlank, i + 2 + n + 2
+	case c == '\'' || c == '"' || c == '`':
+		return tokenQuoted, skipQuoted(s, i, c)
+	case c == '[':
+		n := strings.IndexByte(s[i+1:], ']')
+		if n < 0 {
+			return tokenEnd, len(s)
+		}
+		return tokenQuoted, i + n + 2
+	case strings.HasPrefix(s[i:], utf8BOM):
+		// Between tokens SQLite reads a byte order mark as a space. Inside a word
+		// it is an ordinary identifier character, which the case below covers.
+		return tokenBlank, i + len(utf8BOM)
+	case isWordByte(c):
+		for i < len(s) && isWordByte(s[i]) {
+			i++
+		}
+		return tokenWord, i
+	default:
+		return tokenOther, i + 1
+	}
 }
 
 // skipQuoted returns the index just past a quoted string or identifier that

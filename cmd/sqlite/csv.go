@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/kahz12/droidmcp/internal/core"
 	"github.com/kahz12/droidmcp/internal/pathsec"
@@ -83,7 +84,7 @@ func handleExportCSV(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	cctx, cancel := callContext(ctx, req)
 	defer cancel()
 
-	rows, err := db.QueryContext(cctx, sqlText, args...)
+	rows, err := queryRows(cctx, db, sqlText, args)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -193,6 +194,8 @@ func csvCell(v any) string {
 		return t
 	case bool:
 		return strconv.FormatBool(t)
+	case time.Time:
+		return timeText(t)
 	default:
 		return fmt.Sprintf("%v", t)
 	}

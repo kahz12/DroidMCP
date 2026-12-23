@@ -463,6 +463,13 @@ func handleSearchFiles(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		matchFn = re.MatchString
 	}
 
+	// WalkDir does not enter a root that is itself a symlink, which is how
+	// Termux exposes shared storage (~/storage/shared).
+	searchRoot, err = pathsec.Resolve(searchRoot)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
 	var matches []string
 	err = filepath.WalkDir(searchRoot, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {

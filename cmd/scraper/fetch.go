@@ -255,7 +255,7 @@ func doRequest(ctx context.Context, opts fetchOptions) (*cachedResponse, error) 
 		URL:       resp.Request.URL.String(),
 		Status:    resp.StatusCode,
 		Header:    resp.Header,
-		Body:      body,
+		Body:      toUTF8(body, resp.Header.Get("Content-Type")),
 		FetchedAt: time.Now(),
 	}, nil
 }

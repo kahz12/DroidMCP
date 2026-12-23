@@ -226,19 +226,99 @@ func isSpaceByte(b byte) bool {
 // therefore lossy for non-UTF-8 data, which is an accepted trade-off for this
 // tool's text-oriented output).
 func normalizeValue(v any) any {
-	if b, ok := v.([]byte); ok {
-		return string(b)
+	switch t := v.(type) {
+	case []byte:
+		return string(t)
+	case time.Time:
+		return timeText(t)
+	default:
+		return v
 	}
-	return v
 }
 
-// scanRows reads up to maxRows rows into column-keyed maps. maxRows == 0 means
+// timeText writes a time the driver parsed in the form SQLite's own date
+// functions use. Only the rows queryRows could not read as stored need it.
+func timeText(t time.Time) string {
+	const layout = "2006-01-02 15:04:05.999999999"
+	if _, offset := t.Zone(); offset != 0 {
+		return t.Format(layout + "-07:00")
+	}
+	return t.Format(layout)
+}
+
+// queryRows runs a read statement and returns its rows with dates as they are
+// stored.
+//
+// The driver parses the text of a column declared DATE, DATETIME or TIMESTAMP
+// into a time.Time, and the original spelling is lost: "2026-01-05" and
+// "2026-01-05T00:00:00Z" come out the same, and a caller that uses the result
+// in WHERE d = ? finds nothing. It has no option for this, but it goes by the
+// declared type, which SQLite only reports for plain column references. So when
+// the result has such a column, the statement runs again as a subquery that
+// returns it as the expression +column, which leaves the value alone.
+//
+// A text with several statements cannot be a subquery; its dates come out as
+// timeText writes them.
+func queryRows(ctx context.Context, db *sql.DB, sqlText string, args []any) (*sql.Rows, error) {
+	rows, err := db.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	wrapped, ok := storedDatesQuery(sqlText, types)
+	if !ok {
+		return rows, nil
+	}
+	// The pool has a single connection, and rows holds it.
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	raw, err := db.QueryContext(ctx, wrapped, args...)
+	if err != nil && ctx.Err() == nil {
+		return db.QueryContext(ctx, sqlText, args...)
+	}
+	return raw, err
+}
+
+// storedDatesQuery builds the statement queryRows runs to read dates as stored.
+// ok is false when no column needs it or sqlText cannot be a subquery.
+func storedDatesQuery(sqlText string, types []*sql.ColumnType) (query string, ok bool) {
+	inner := make([]string, len(types))
+	outer := make([]string, len(types))
+	for i, t := range types {
+		inner[i] = fmt.Sprintf("c%d", i)
+		expr := inner[i]
+		switch t.DatabaseTypeName() {
+		case "DATE", "DATETIME", "TIMESTAMP":
+			expr = "+" + expr
+			ok = true
+		}
+		outer[i] = expr + " AS " + quoteIdent(t.Name())
+	}
+	if !ok {
+		return "", false
+	}
+	stmt, ok := soleStatement(sqlText)
+	if !ok {
+		return "", false
+	}
+	// The line break ends a trailing "--" comment.
+	return "WITH q(" + strings.Join(inner, ", ") + ") AS (" + stmt + "\n) SELECT " + strings.Join(outer, ", ") + " FROM q", true
+}
+
+// scanRows reads up to maxRows rows into maps keyed by column name; columns
+// that share a name get different ones (core.UniqueNames). maxRows == 0 means
 // unlimited. It reports whether more rows were available than were returned.
 func scanRows(rows *sql.Rows, maxRows int) (cols []string, out []map[string]any, truncated bool, err error) {
 	cols, err = rows.Columns()
 	if err != nil {
 		return nil, nil, false, err
 	}
+	cols = core.UniqueNames(cols)
 	out = make([]map[string]any, 0, 16)
 	vals := make([]any, len(cols))
 	ptrs := make([]any, len(cols))
@@ -343,7 +423,7 @@ func handleQuery(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolRes
 	cctx, cancel := callContext(ctx, req)
 	defer cancel()
 
-	rows, err := db.QueryContext(cctx, sqlText, args...)
+	rows, err := queryRows(cctx, db, sqlText, args)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
@@ -387,9 +467,20 @@ func handleExecute(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 	cctx, cancel := callContext(ctx, req)
 	defer cancel()
 
-	res, err := db.ExecContext(cctx, sqlText, args...)
+	// One connection for the statement and the rollback after it.
+	conn, err := db.Conn(cctx)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
+	}
+	defer func() { _ = conn.Close() }()
+
+	res, err := conn.ExecContext(cctx, sqlText, args...)
+	if err != nil {
+		msg := err.Error()
+		if rollbackOpen(conn) {
+			msg += "; the open transaction was rolled back, so nothing since its BEGIN was saved"
+		}
+		return mcp.NewToolResultError(msg), nil
 	}
 
 	out := map[string]any{}
@@ -400,6 +491,23 @@ func handleExecute(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolR
 		out["last_insert_id"] = lastID
 	}
 	return core.JSONResult(out)
+}
+
+// rollbackTimeout bounds rollbackOpen, which runs after the call's own timeout
+// may have passed.
+const rollbackTimeout = 10 * time.Second
+
+// rollbackOpen ends the transaction a failed script left open, and reports
+// whether there was one. A script that stops between BEGIN and COMMIT leaves it
+// on the pool's only connection: later calls would write inside it and report
+// success, their changes would be lost when the server stops, and other
+// processes could not write to the database meanwhile.
+func rollbackOpen(conn *sql.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), rollbackTimeout)
+	defer cancel()
+	// Outside a transaction SQLite answers ROLLBACK with an error.
+	_, err := conn.ExecContext(ctx, "ROLLBACK")
+	return err == nil
 }
 
 // tableRow is one entry returned by list_tables.

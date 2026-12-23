@@ -57,11 +57,10 @@ func runCommand(ctx context.Context, opts execOptions) (*execResult, error) {
 		if err := allowlistCheck(opts.Command); err != nil {
 			return nil, err
 		}
-		// A caller-supplied dynamic-linker override (LD_PRELOAD, LD_LIBRARY_PATH,
-		// …) could turn an allowlisted, benign binary into arbitrary code
-		// execution, so refuse those keys in env_extra. Operators that genuinely
-		// need them can set them in the server's own environment, which the
-		// child still inherits.
+		// Some variables (LD_PRELOAD, BASH_ENV, PATH, …) can turn an
+		// allowlisted, benign program into arbitrary code execution, so refuse
+		// those keys in env_extra. Operators that genuinely need them can set
+		// them in the server's own environment, which the child still inherits.
 		if err := checkEnvExtra(opts.EnvExtra); err != nil {
 			return nil, err
 		}
@@ -86,7 +85,7 @@ func runCommand(ctx context.Context, opts execOptions) (*execResult, error) {
 	}
 	var env []string
 	if len(opts.EnvExtra) > 0 {
-		env = os.Environ()
+		env = proc.Environ()
 		for k, v := range opts.EnvExtra {
 			env = append(env, k+"="+v)
 		}
@@ -199,24 +198,17 @@ func describePath(resolved string, err error) string {
 	return resolved
 }
 
-// dangerousEnvPrefixes name environment variables that steer the dynamic
-// linker (LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT, bionic's LD_CONFIG_FILE, and
-// the DYLD_* family). Allowing an untrusted caller to set them would let an
-// allowlisted binary load and run arbitrary code, so they are rejected in
-// caller-supplied env_extra.
-var dangerousEnvPrefixes = []string{"LD_", "DYLD_"}
-
-// checkEnvExtra rejects any env_extra key that matches a dynamic-linker prefix.
-// Comparison is case-insensitive so a differently-cased key cannot slip a
-// linker override through (the linker itself only honours the canonical case,
-// but refusing is harmless and defensive).
+// checkEnvExtra rejects env_extra keys that can make an allowlisted program run
+// other code (proc.IsCodeVar). A key holding "=" is refused as well: the child
+// takes everything before the first "=" as the name, so "BASH_ENV=x" would set
+// BASH_ENV without looking like it.
 func checkEnvExtra(env map[string]string) error {
 	for k := range env {
-		up := strings.ToUpper(strings.TrimSpace(k))
-		for _, p := range dangerousEnvPrefixes {
-			if strings.HasPrefix(up, p) {
-				return fmt.Errorf("environment variable %q is not allowed: dynamic-linker overrides can bypass the command allowlist", k)
-			}
+		if k == "" || strings.ContainsAny(k, "=\x00") {
+			return fmt.Errorf("%q is not a valid environment variable name", k)
+		}
+		if proc.IsCodeVar(k) {
+			return fmt.Errorf("environment variable %q is not allowed: it can make a command run other code and bypass the command allowlist", k)
 		}
 	}
 	return nil

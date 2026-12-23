@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -27,6 +28,39 @@ func RawJSONResult(s string) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText(s), nil
 	}
 	return JSONResult(map[string]string{"raw": s})
+}
+
+// UniqueNames returns names with every one made different from the others, for
+// results whose rows are objects keyed by column: two columns under one key
+// would leave only the last value. The first "id" keeps its name and the next
+// ones become "id_2", "id_3"; an empty name becomes "column_N", N being its
+// position from 1. A made-up name never takes one that another column has.
+func UniqueNames(names []string) []string {
+	taken := make(map[string]bool, len(names))
+	for _, n := range names {
+		taken[n] = true
+	}
+	used := make(map[string]bool, len(names))
+	out := make([]string, len(names))
+	for i, name := range names {
+		if name != "" && !used[name] {
+			out[i], used[name] = name, true
+			continue
+		}
+		base, n := name, 2
+		if name == "" {
+			base, n = "column", i+1
+		}
+		for {
+			candidate := fmt.Sprintf("%s_%d", base, n)
+			if !taken[candidate] && !used[candidate] {
+				out[i], used[candidate] = candidate, true
+				break
+			}
+			n++
+		}
+	}
+	return out
 }
 
 // StringMapArg reads an object argument as a string-to-string map, dropping

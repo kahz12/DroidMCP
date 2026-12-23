@@ -155,18 +155,13 @@ func (g *guard) exec(ctx context.Context, args []string) error {
 	}
 }
 
-// isLinkerVar reports whether name steers the dynamic linker (LD_PRELOAD,
-// LD_LIBRARY_PATH, DYLD_*, …).
-func isLinkerVar(name string) bool {
-	up := strings.ToUpper(name)
-	return strings.HasPrefix(up, "LD_") || strings.HasPrefix(up, "DYLD_")
-}
-
 // childEnv builds the environment of an external command from the
-// interpreter's exported variables. Dynamic-linker variables must keep the
-// server's own value: Termux itself sets LD_PRELOAD for termux-exec, but a
-// script that changed it could make an allowlisted binary load arbitrary code.
-// Unsetting one only loads less code, so that is allowed.
+// interpreter's exported variables. Those that can make an allowlisted program
+// run other code (proc.IsCodeVar) must keep the server's own value: Termux
+// itself sets LD_PRELOAD for termux-exec, but a script that changed it could
+// load an arbitrary library. Unsetting one only loads less code, so that is
+// allowed. PATH is the exception: a script may change it for itself, and the
+// command still gets the server's, the same one allowlist.resolve uses.
 func childEnv(env expand.Environ) ([]string, error) {
 	vars := map[string]string{}
 	for name, vr := range env.Each {
@@ -178,11 +173,15 @@ func childEnv(env expand.Environ) ([]string, error) {
 			vars[name] = vr.String()
 		}
 	}
+	delete(vars, "PATH")
+	if path, ok := os.LookupEnv("PATH"); ok {
+		vars["PATH"] = path
+	}
 	list := make([]string, 0, len(vars))
 	for name, value := range vars {
-		if isLinkerVar(name) {
+		if proc.IsCodeVar(name) {
 			if orig, ok := os.LookupEnv(name); !ok || orig != value {
-				return nil, fmt.Errorf("a task cannot set %s: dynamic-linker variables could bypass %s", name, allowlistEnv)
+				return nil, fmt.Errorf("a task cannot set %s: it can make a command run other code and bypass %s", name, allowlistEnv)
 			}
 		}
 		list = append(list, name+"="+value)
@@ -196,12 +195,31 @@ func childEnv(env expand.Environ) ([]string, error) {
 // and `>` into ~/.bashrc or a Termux:Boot script would run arbitrary commands
 // later, outside it. Discarding output into /dev/null is fine. To keep output,
 // read it back with task_history, or allowlist a command such as tee.
+//
+// /proc/<pid>/environ is refused too: the server's own holds the credentials
+// that proc.Environ leaves out of the script's environment.
 func openRedirect(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
 	const writeFlags = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREATE | os.O_TRUNC
 	if flag&writeFlags != 0 && path != os.DevNull {
 		return nil, redirectError(path)
 	}
+	if isProcEnviron(interp.HandlerCtx(ctx).Dir, path) {
+		return nil, fmt.Errorf("cannot read %q: a task has no access to the environment of a process", path)
+	}
 	return interp.DefaultOpenHandler()(ctx, path, flag, perm)
+}
+
+// isProcEnviron reports whether path, taken relative to dir, is the environ
+// file of a process or thread, following symlinks (/proc/self is one).
+func isProcEnviron(dir, path string) bool {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	path = filepath.Clean(path)
+	return strings.HasPrefix(path, "/proc/") && filepath.Base(path) == "environ"
 }
 
 // waitForJobs is run after every script; see runScript.
@@ -299,7 +317,7 @@ func runScript(ctx context.Context, a allowlist, opts scriptOptions) scriptResul
 
 	stdout := proc.NewCappedBuffer(opts.MaxBytes)
 	stderr := proc.NewCappedBuffer(opts.MaxBytes)
-	env := os.Environ()
+	env := proc.Environ()
 	for k, v := range opts.EnvExtra {
 		env = append(env, k+"="+v)
 	}

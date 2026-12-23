@@ -540,11 +540,14 @@ capped at 10 MiB.
 | Tool | Required args | Extra optional args | Returns |
 |------|---------------|---------------------|---------|
 | `fetch_page` | `url` (http/https only) | — | JSON `{url, status, headers, body, ...}`. |
-| `extract_text` | `url` | `selector` (default `<body>`) | Clean visible text. |
+| `extract_text` | `url` | `selector` (default `<body>`) | Clean visible text, with a space between blocks and table cells. |
 | `extract_links` | `url` | `selector` (default `a[href]`) | Absolute URLs with anchor text and `rel`. |
-| `extract_table` | `url` | `selector` (default `table`) | Tables as structured JSON. |
+| `extract_table` | `url` | `selector` (default `table`) | Tables as structured JSON: one object per row, keyed by the header cells. A row's own `<th>` counts as a cell, a column without a header is `colN` (from 0), and a repeated one gets `_2`, `_3`, …. |
 | `extract_metadata` | `url` | — | Title, description, canonical, `og:*`, `twitter:*`. |
 | `search_in_page` | `url`, `query` | `regex` (bool), `case_sensitive` (bool), `selector` (default `<body>`), `max_results` (default `20`, max `100`), `context_chars` (default `80`, max `500`) | Matches with surrounding context. |
+
+Pages in another encoding (`Content-Type`, `<meta charset>` or a byte order
+mark) are converted to UTF-8.
 
 For `search_in_page`, `query` is literal text unless `regex` is `true`, in which
 case it is a Go regular expression; matching is case-insensitive unless
@@ -567,8 +570,13 @@ stream is capped at 1 MiB.
 | `command` | string | yes | — | The program to execute (no shell). |
 | `args` | string[] | no | `[]` | Arguments passed to the program. |
 | `cwd` | string | no | — | Working directory for the child process. |
-| `env_extra` | object | no | — | Extra environment variables on top of the parent env. Dynamic-linker overrides (`LD_*`, `DYLD_*`) are rejected — they could bypass the allowlist. |
+| `env_extra` | object | no | — | Extra environment variables on top of the parent env. `PATH` and the variables that can make a program run other code (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS`) are rejected — they could bypass the allowlist. |
 | `timeout_seconds` | number | no | `30` | Per-call timeout. Max `300`. |
+
+The program gets the server's environment without the variables whose names look
+like credentials (see `read_env`), such as `DROIDMCP_TERMUX_KEY` or
+`GITHUB_TOKEN`. One that needs such a value takes it from a file of its own, or
+from `env_extra`.
 
 `command` must be allowed by `DROIDMCP_TERMUX_ALLOWLIST` or the call is refused:
 a command name must be listed as such, and an absolute path must be listed
@@ -586,7 +594,7 @@ the Termux:API wrappers below, switch `run_command` off with
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
-| `package` | string | yes | — | Package name. |
+| `package` | string | yes | — | Name of one package in the configured repositories, e.g. `openssh`. Paths, `.deb` files, versions (`name=1.0`) and a trailing `-` (which asks apt to remove the package) are rejected. |
 | `timeout_seconds` | number | no | `30` | Per-call timeout. Max `300`. |
 
 **`list_pkgs`** — list installed packages. No arguments.
@@ -620,7 +628,7 @@ you do not want with `DROIDMCP_TERMUX_DISABLED_TOOLS` (`install_pkg` and
 | `termux_location` | — | `provider` (`gps` default, `network`, `passive`), `request` (`once` default, `last`; `updates` is rejected: it streams forever), `timeout_seconds` |
 | `termux_notification` | — | `title`, `content`, `id` (reuse to replace a prior notification) |
 | `termux_toast` | `text` | — |
-| `termux_sms_send` | `number` (digits with an optional `+`, comma-separated), `text` | — (needs SMS permission granted to Termux:API). Sends a real message; validated like `mcp-sms`'s `send_sms` (body at most 4000 characters), with the body on stdin, and limited to 10 per hour by default (`DROIDMCP_TERMUX_RATE_LIMITS`). |
+| `termux_sms_send` | `number` (digits with an optional `+`, comma-separated, at most 10), `text` | — (needs SMS permission granted to Termux:API). Sends a real message; validated like `mcp-sms`'s `send_sms` (body at most 4000 characters), with the body on stdin, and limited to 10 per hour by default (`DROIDMCP_TERMUX_RATE_LIMITS`). |
 | `termux_tts_speak` | `text` | `language` (BCP47, e.g. `en-US`), `rate` (`1.0` = normal), `pitch` (`1.0` = normal) |
 
 ### mcp-network
@@ -754,9 +762,12 @@ set when `exiftool` is installed (absolute-path fields are stripped).
 **`convert_image`** — convert an image and/or resize it via `ffmpeg`. The output
 format is taken from the destination extension. Returns JSON
 `{ok, tool, source, destination, exit_code, duration_ms}`; a non-zero exit
-surfaces the tail of ffmpeg's stderr, and any output file the failed run created
-is removed (`partial_output_removed: true`) — a destination that already existed
-before the call is never deleted by cleanup.
+surfaces the tail of ffmpeg's stderr. The output is written next to the
+destination under a temporary name and takes its place only when the run ends
+well, so a failed run, or one that produces nothing, leaves an existing
+destination as it was; `error` then says why when ffmpeg does not. Sources that
+make ffmpeg open other files, such as playlists (`.m3u8`) and `concat` scripts,
+are refused: what they name could be outside the root.
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
@@ -836,7 +847,9 @@ CTE (`WITH … DELETE …`); the leading-keyword check (`SELECT`, `WITH`, `PRAGM
 root confinement (plain `VACUUM` is allowed).
 Returns `{columns, rows, count, truncated}`, where `rows` is a JSON array of
 column-keyed objects and `truncated` is `true` when more rows existed than
-`max_rows` allowed. TEXT/BLOB values are returned as strings.
+`max_rows` allowed. TEXT/BLOB values are returned as strings, and dates exactly
+as they are stored. Columns that share a name (`SELECT * FROM a JOIN b …`) come
+back as `id`, `id_2`, ….
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
@@ -848,7 +861,8 @@ column-keyed objects and `truncated` is `true` when more rows existed than
 
 **`execute`** — run a write statement (`INSERT`/`UPDATE`/`DELETE`, DDL such as
 `CREATE`/`DROP`/`ALTER`, etc.). Returns `{rows_affected, last_insert_id}` where
-the driver reports them.
+the driver reports them. When a script fails between `BEGIN` and `COMMIT`, its
+open transaction is rolled back and the error says so.
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
@@ -1078,14 +1092,15 @@ Treat the output as sensitive — it can contain OTP/2FA codes.
 
 **`search_sms`** — fetch a page via `termux-sms-list` and filter it in memory.
 `query` matches the message body (case-insensitive substring); `number` matches
-the address with spaces, dashes and parentheses ignored on both sides. At least
+the address with spaces, dashes and parentheses ignored on both sides, or as
+text for a sender with a name instead of a number (`BBVA`). At least
 one of `query`/`number` is required; when both are given, both must match.
 Returns `{count, messages:[…]}`. The filters never touch a command line.
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
 | `query` | string | one of query/number | — | Text matched in the body (case-insensitive). |
-| `number` | string | one of query/number | — | Address matched (formatting ignored). |
+| `number` | string | one of query/number | — | Address matched (formatting ignored), or a sender's name. |
 | `type` | string | no | `all` | Message box to scan (same values as `list_sms`). |
 | `limit` | number | no | `100` | Max messages scanned/returned. Clamped to `1`–`500`. |
 | `timeout_seconds` | number | no | `15` | Per-call timeout. Max `120`. |
@@ -1093,7 +1108,8 @@ Returns `{count, messages:[…]}`. The filters never touch a command line.
 **`send_sms`** — send a real SMS via `termux-sms-send`. **This dispatches a
 billable, irreversible message**, so use it deliberately. `number` is one or
 more recipients (comma-separated; each is digits with an optional leading `+` —
-anything else is rejected); `text` is the body, delivered to the command on
+anything else is rejected; at most 10 per call, and a number given twice gets
+one message); `text` is the body, delivered to the command on
 **stdin**, never as an argument, so message content can never be parsed as an
 option or reach a shell. Returns `{sent, recipients, sim_slot}`. Requires the
 `SEND_SMS` permission granted to Termux:API. Limited to 10 calls per hour by
@@ -1101,7 +1117,7 @@ default; change it with `DROIDMCP_SMS_RATE_LIMITS=send_sms=N/h`, or `=off`.
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
-| `number` | string | yes | — | Recipient(s), comma-separated. Digits with optional leading `+`. |
+| `number` | string | yes | — | Recipient(s), comma-separated, at most 10. Digits with optional leading `+`. |
 | `text` | string | yes | — | Message body (max 4000 characters). |
 | `sim_slot` | number | no | — | 0-based SIM slot to send from. |
 | `timeout_seconds` | number | no | `15` | Per-call timeout. Max `120`. |
@@ -1231,10 +1247,15 @@ down harder than `mcp-termux`:
   `~/.bashrc` or `~/.termux/boot/` would run arbitrary commands later. Reading
   with `<` works. To keep output, read it back with `task_history`, or allowlist
   a command such as `tee` on purpose.
-- **No linker overrides.** Neither the script nor `env_extra` can set `LD_*` or
-  `DYLD_*`, which could make an allowlisted binary load arbitrary code. Inherited
+- **No variables that load code.** Neither the script nor `env_extra` can hand a
+  command `LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS` or
+  `BASHOPTS`, which could make an allowlisted program run other code. Inherited
   values, such as the `LD_PRELOAD` Termux sets for `termux-exec`, pass through
-  unchanged.
+  unchanged. A script may change its own `PATH`, but its commands get the
+  server's.
+- **No credentials in the environment.** Scripts and their commands do not see
+  the server's variables whose names look like credentials (the ones
+  `mcp-termux`'s `read_env` redacts), and `<` cannot read `/proc/<pid>/environ`.
 - **Bounded runs.** Each run has a timeout (default 60s, max 1800s) and stdout
   and stderr capped at 256 KiB. When it times out, its task is deleted, or the
   server shuts down, its process group gets SIGTERM and a command still running
@@ -1277,7 +1298,7 @@ the task with its `id` and `next_run`.
 | `interval_seconds` | number | one of cron/interval | — | Run every N seconds, `60`–`31622400` (366 days). The first run is one interval after creation. |
 | `name` | string | no | — | Label, max 64 bytes. |
 | `cwd` | string | no | home directory | Absolute working directory; must exist. |
-| `env_extra` | object | no | — | Extra environment variables (string values). `LD_*`/`DYLD_*` are refused. |
+| `env_extra` | object | no | — | Extra environment variables (string values). `PATH` and variables that load code (`LD_*`, `BASH_ENV`, …) are refused. |
 | `timeout_seconds` | number | no | `60` | Per-run timeout. Max `1800`. |
 
 Example — log the battery level every 15 minutes, with
@@ -1393,8 +1414,13 @@ events themselves — `RRULE`, `RDATE`, `EXDATE` and changed single occurrences
 Each occurrence carries the series' `id` and its `recurrence_id`. A rule so
 dense it would take more than 100,000 steps to reach the range (every minute
 for years) is cut short and reported in `notes`. `update_event` and
-`delete_event` act on the whole series; occurrences changed individually keep
-their own times.
+`delete_event` act on the whole series. To change its times, give the new ones
+for any occurrence, on that occurrence's day: with a series on Mondays at 10:00,
+`start: 2026-12-28T11:00` moves every Monday to 11:00, past ones included.
+Deleted occurrences stay deleted, and occurrences moved individually keep their
+own times. The days of a series, all-day to timed, and the start of a rule that
+sets its own hours (`BYHOUR`, `FREQ=HOURLY`) cannot be changed here; the call
+fails and says so.
 
 **`list_calendars`** — the calendars that hold events, with `path`, `name`,
 `description`, `color`, `read_only`, and `default` marking where `create_event`
@@ -1439,14 +1465,15 @@ hour later. Returns `{created, event}`, with the new event's `id`.
 **`update_event`** — change an event by `id`. Only the fields given change; an
 empty `description` or `location` removes it; a new `start` alone keeps the
 event's length (in days, for an all-day event). Passing a date where the event
-had a time turns it into an all-day event, and the other way round. Returns
-`{updated, event}`.
+had a time turns it into an all-day event, and the other way round. For a
+recurring event, see *Recurring events* above. Returns `{updated, event}`, where
+`event` is the first occurrence of a series.
 
 | Argument | Type | Required | Default | Description |
 |----------|------|:---:|---------|-------------|
 | `id` | string | yes | — | Event id from `list_events` or `create_event`. |
 | `summary` | string | no | — | New title (cannot be empty). |
-| `start` | string | no | — | New start. |
+| `start` | string | no | — | New start. In a series, on the day of one of its occurrences. |
 | `end` | string | no | — | New end, or last day of an all-day event. |
 | `duration_minutes` | number | no | — | New length of a timed event, instead of `end`. |
 | `description` | string | no | — | New notes; empty removes them. |

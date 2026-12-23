@@ -29,11 +29,15 @@ const (
 	defaultMaxEvents = 200
 	maxEvents        = 1000
 	defaultEventLen  = time.Hour
+	maxEventMinutes  = 366 * 24 * 60
 	defaultMinFree   = 30
 	maxFreeSlots     = 500
-	maxSummaryRunes  = 1000
-	maxTextRunes     = 20000
-	productID        = "-//DroidMCP//mcp-calendar//EN"
+	// maxUnreadableNotes bounds the notes about events that cannot be parsed,
+	// per calendar.
+	maxUnreadableNotes = 20
+	maxSummaryRunes    = 1000
+	maxTextRunes       = 20000
+	productID          = "-//DroidMCP//mcp-calendar//EN"
 )
 
 // svc is the server's CalDAV connection, set in main (and by tests).
@@ -106,7 +110,8 @@ func handleListCalendars(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 
 // fetchOccurrences runs a calendar-query for VEVENTs meeting [from, to) on
 // each calendar and expands what comes back. A calendar that fails is noted
-// and skipped; only when all of them fail is the call an error.
+// and skipped, and so is an event the server returns that cannot be parsed;
+// only when every calendar fails is the call an error.
 func (s *service) fetchOccurrences(ctx context.Context, cals []caldav.Calendar, from, to time.Time) ([]eventView, []string, error) {
 	var views []eventView
 	var notes []string
@@ -114,17 +119,23 @@ func (s *service) fetchOccurrences(ctx context.Context, cals []caldav.Calendar, 
 	failed := 0
 	for _, c := range cals {
 		// No comp in the request: the server returns whole calendar objects,
-		// overridden instances included, which the expansion needs.
+		// overridden instances included, which the expansion needs. The server
+		// places all-day events and times without a zone in a zone of its own
+		// choosing, up to a day away from ours, so the query is a day wider on
+		// each side and the expansion keeps what meets the range.
 		objs, err := s.client.QueryCalendar(ctx, c.Path, &caldav.CalendarQuery{
 			CompFilter: caldav.CompFilter{
 				Name:  ical.CompCalendar,
-				Comps: []caldav.CompFilter{{Name: ical.CompEvent, Start: from.UTC(), End: to.UTC()}},
+				Comps: []caldav.CompFilter{{Name: ical.CompEvent, Start: from.UTC().AddDate(0, 0, -1), End: to.UTC().AddDate(0, 0, 1)}},
 			},
 		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, nil, err
-			}
+		if err != nil && ctx.Err() != nil {
+			return nil, nil, err
+		}
+		// Events that parse come back along with the error about the others.
+		if err != nil && len(objs) > 0 {
+			notes = append(notes, unreadableNotes(calendarName(c), err)...)
+		} else if err != nil {
 			failed++
 			lastErr = err
 			notes = append(notes, fmt.Sprintf("calendar %q could not be read: %v", calendarName(c), err))
@@ -139,6 +150,24 @@ func (s *service) fetchOccurrences(ctx context.Context, cals []caldav.Calendar, 
 	}
 	sortViews(views)
 	return views, notes, nil
+}
+
+// unreadableNotes says which events of a calendar could not be read, given
+// the joined error the CalDAV client returns next to the readable ones.
+func unreadableNotes(calendar string, err error) []string {
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	var notes []string
+	for i, e := range errs {
+		if i == maxUnreadableNotes {
+			notes = append(notes, fmt.Sprintf("calendar %q: %d more events could not be read", calendar, len(errs)-i))
+			break
+		}
+		notes = append(notes, fmt.Sprintf("calendar %q: an event could not be read: %v", calendar, e))
+	}
+	return notes
 }
 
 func handleListEvents(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -216,8 +245,8 @@ func eventSpan(startArg, endArg string, durMinutes int, hasDur bool, loc *time.L
 		if allDay {
 			return start, end, allDay, errors.New("duration_minutes does not apply to an all-day event; give end as its last day")
 		}
-		if durMinutes <= 0 || durMinutes > 366*24*60 {
-			return start, end, allDay, errors.New("duration_minutes must be between 1 and 527040")
+		if durMinutes <= 0 || durMinutes > maxEventMinutes {
+			return start, end, allDay, fmt.Errorf("duration_minutes must be between 1 and %d", maxEventMinutes)
 		}
 		end = start.Add(time.Duration(durMinutes) * time.Minute)
 	case allDay:
@@ -303,7 +332,8 @@ func handleCreateEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	if startArg == "" {
 		return mcp.NewToolResultError("start is required"), nil
 	}
-	_, hasDur := req.GetArguments()["duration_minutes"]
+	// A JSON null counts as not given, as in timeChangeArgs.
+	hasDur := req.GetArguments()["duration_minutes"] != nil
 	start, end, allDay, err := eventSpan(startArg, strings.TrimSpace(req.GetString("end", "")), req.GetInt("duration_minutes", 0), hasDur, svc.loc)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -379,61 +409,94 @@ func fetchEvent(ctx context.Context, id string) (*caldav.CalendarObject, *ical.C
 	return nil, nil, fmt.Errorf("%q holds no event this server can edit (only changed instances of a series)", id)
 }
 
-// retime applies start, end and duration_minutes to an event, keeping what is
-// not given: a new start alone keeps the event's length.
-func retime(ev *ical.Component, args map[string]any, loc *time.Location) error {
+// timeChange is what update_event is asked to do with an event's times. What
+// was not given is nil, or zero for minutes.
+type timeChange struct {
+	start, end *when
+	minutes    int
+}
+
+// timeChangeArgs reads start, end and duration_minutes. A JSON null or an
+// empty string counts as not given: clients routinely serialize an omitted
+// optional argument that way.
+func timeChangeArgs(req mcp.CallToolRequest, loc *time.Location) (ch timeChange, given bool, err error) {
+	for _, a := range []struct {
+		name string
+		dst  **when
+	}{{"start", &ch.start}, {"end", &ch.end}} {
+		s, _, err := textArg(req, a.name, maxSummaryRunes)
+		if err != nil {
+			return ch, false, err
+		}
+		if strings.TrimSpace(s) == "" {
+			continue
+		}
+		w, err := parseWhen(s, loc)
+		if err != nil {
+			return ch, false, fmt.Errorf("%s: %w", a.name, err)
+		}
+		*a.dst = &w
+	}
+	if raw := req.GetArguments()["duration_minutes"]; raw != nil {
+		minutes, ok := raw.(float64)
+		if !ok || minutes != float64(int(minutes)) || minutes <= 0 || minutes > maxEventMinutes {
+			return ch, false, fmt.Errorf("duration_minutes must be a whole number between 1 and %d", maxEventMinutes)
+		}
+		ch.minutes = int(minutes)
+	}
+	if ch.end != nil && ch.minutes > 0 {
+		return ch, false, errors.New("give end or duration_minutes, not both")
+	}
+	return ch, ch.start != nil || ch.end != nil || ch.minutes > 0, nil
+}
+
+// newEnd is the end that end or duration_minutes gives an event starting at
+// start. One of them must be set.
+func (ch timeChange) newEnd(start time.Time, allDay bool) (time.Time, error) {
+	var end time.Time
+	switch {
+	case ch.end != nil:
+		if ch.end.date != allDay {
+			return end, errors.New("start and end must both be dates (an all-day event) or both times")
+		}
+		end = ch.end.t
+		if allDay {
+			end = end.AddDate(0, 0, 1)
+		}
+	case allDay:
+		return end, errors.New("duration_minutes does not apply to an all-day event; give end as its last day")
+	default:
+		end = start.Add(time.Duration(ch.minutes) * time.Minute)
+	}
+	if !end.After(start) {
+		return end, errors.New("end must be after start")
+	}
+	return end, nil
+}
+
+// retime applies a time change to an event that does not recur, keeping what
+// is not given: a new start alone keeps the event's length.
+func retime(ev *ical.Component, ch timeChange, loc *time.Location) error {
 	oldStart, oldEnd, oldAllDay, err := eventTimes(ev, loc)
 	if err != nil {
 		return err
 	}
-	startArg, _ := args["start"].(string)
-	endArg, _ := args["end"].(string)
-	durRaw, hasDur := args["duration_minutes"]
 	start, allDay := oldStart, oldAllDay
-	if strings.TrimSpace(startArg) != "" {
-		w, err := parseWhen(startArg, loc)
-		if err != nil {
-			return fmt.Errorf("start: %w", err)
-		}
-		start, allDay = w.t, w.date
+	if ch.start != nil {
+		start, allDay = ch.start.t, ch.start.date
 	}
 	var end time.Time
 	switch {
-	case strings.TrimSpace(endArg) != "" && hasDur:
-		return errors.New("give end or duration_minutes, not both")
-	case strings.TrimSpace(endArg) != "":
-		w, err := parseWhen(endArg, loc)
-		if err != nil {
-			return fmt.Errorf("end: %w", err)
+	case ch.end != nil || ch.minutes > 0:
+		if end, err = ch.newEnd(start, allDay); err != nil {
+			return err
 		}
-		if w.date != allDay {
-			return errors.New("start and end must both be dates (an all-day event) or both times")
-		}
-		end = w.t
-		if allDay {
-			end = end.AddDate(0, 0, 1)
-		}
-	case hasDur:
-		minutes, ok := durRaw.(float64)
-		if !ok || minutes != float64(int(minutes)) || minutes <= 0 || minutes > 366*24*60 {
-			return errors.New("duration_minutes must be a whole number between 1 and 527040")
-		}
-		if allDay {
-			return errors.New("duration_minutes does not apply to an all-day event; give end as its last day")
-		}
-		end = start.Add(time.Duration(minutes) * time.Minute)
-	case allDay && oldAllDay:
-		days := int(oldEnd.Sub(oldStart).Round(24*time.Hour) / (24 * time.Hour))
-		end = start.AddDate(0, 0, max(days, 1))
+	case allDay == oldAllDay:
+		end = lengthOf(oldStart, oldEnd, allDay).after(start)
 	case allDay:
 		end = start.AddDate(0, 0, 1)
-	case !oldAllDay:
-		end = start.Add(oldEnd.Sub(oldStart))
 	default:
 		end = start.Add(defaultEventLen)
-	}
-	if !end.After(start) {
-		return errors.New("end must be after start")
 	}
 	setTimes(ev, start, end, allDay, loc)
 	return nil
@@ -483,12 +546,17 @@ func handleUpdateEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		}
 		changed = true
 	}
-	args := req.GetArguments()
-	_, hasStart := args["start"]
-	_, hasEnd := args["end"]
-	_, hasDur := args["duration_minutes"]
-	if hasStart || hasEnd || hasDur {
-		if err := retime(ev, args, svc.loc); err != nil {
+	ch, given, err := timeChangeArgs(req, svc.loc)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if given {
+		if isSeries(ev) {
+			err = retimeSeries(obj.Data, ev, ch, svc.loc)
+		} else {
+			err = retime(ev, ch, svc.loc)
+		}
+		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		changed = true
@@ -523,7 +591,7 @@ func handleUpdateEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	view := newView(id, calendarName(cal), ev, start, end, allDay, svc.loc)
-	view.Recurring = ev.Props.Get(ical.PropRecurrenceRule) != nil || ev.Props.Get(ical.PropRecurrenceDates) != nil
+	view.Recurring = isSeries(ev)
 	return core.JSONResult(map[string]any{"updated": true, "event": view})
 }
 
@@ -546,7 +614,6 @@ func handleDeleteEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		return toolError(ctx, err)
 	}
 	summary, _ := ev.Props.Text(ical.PropSummary)
-	recurring := ev.Props.Get(ical.PropRecurrenceRule) != nil || ev.Props.Get(ical.PropRecurrenceDates) != nil
 
 	sctx, status := withStatus(ctx)
 	if err := svc.client.RemoveAll(sctx, id, &webdav.RemoveAllOptions{IfMatch: ifMatch(obj.ETag)}); err != nil {
@@ -557,7 +624,7 @@ func handleDeleteEvent(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	}
 	// Read it back: the deletion counts as confirmed only when the server
 	// answers 404 (or 410) for the event's path.
-	out := map[string]any{"deleted": true, "id": id, "summary": summary, "calendar": calendarName(cal), "series": recurring}
+	out := map[string]any{"deleted": true, "id": id, "summary": summary, "calendar": calendarName(cal), "series": isSeries(ev)}
 	vctx, vstatus := withStatus(ctx)
 	if _, err := svc.client.GetCalendarObject(vctx, id); err == nil {
 		return mcp.NewToolResultError("the server accepted the deletion but still returns the event"), nil

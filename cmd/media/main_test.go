@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -411,8 +412,8 @@ func TestPreflight(t *testing.T) {
 	})
 
 	// A destination that is a second name for the source (hard link, or a
-	// symlink under root pointing back at it) must be refused: ffmpeg opens the
-	// output with -y, truncating the very file it is still reading.
+	// symlink under root pointing back at it) must be refused: the result would
+	// replace the source.
 	for _, kind := range []string{"hardlink", "symlink"} {
 		t.Run(kind+" to the source rejected", func(t *testing.T) {
 			link := os.Link
@@ -518,45 +519,6 @@ func TestFFmpegMissingHint(t *testing.T) {
 	}
 }
 
-func TestRemovePartialOutput(t *testing.T) {
-	dir := t.TempDir()
-
-	t.Run("removes file created by the failed run", func(t *testing.T) {
-		p := filepath.Join(dir, "fresh.jpg")
-		if err := os.WriteFile(p, []byte("partial"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if !removePartialOutput(p, false) {
-			t.Fatalf("expected removal of freshly created output")
-		}
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("file should be gone, stat err = %v", err)
-		}
-	})
-
-	t.Run("never removes a pre-existing destination", func(t *testing.T) {
-		p := filepath.Join(dir, "existing.jpg")
-		if err := os.WriteFile(p, []byte("user data"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if removePartialOutput(p, true) {
-			t.Fatalf("must not remove a destination that existed before the run")
-		}
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("pre-existing file should survive: %v", err)
-		}
-	})
-
-	t.Run("no-op when nothing was written", func(t *testing.T) {
-		if removePartialOutput(filepath.Join(dir, "never-created.jpg"), false) {
-			t.Errorf("nothing to remove should report false")
-		}
-		if removePartialOutput("", false) {
-			t.Errorf("empty path should report false")
-		}
-	})
-}
-
 // TestRunToolTimeout verifies that runTool enforces its per-call timeout and
 // terminates the child (SIGTERM-first cancel) instead of waiting it out.
 func TestRunToolTimeout(t *testing.T) {
@@ -633,30 +595,30 @@ func TestTransformHandlersWithFakeFFmpeg(t *testing.T) {
 		handler  mediaHandler
 		src, dst string
 		extra    map[string]any
-		argv     func(src, dst string) []string
+		argv     func(src string) []string // all but the output path
 	}{
 		{
 			name: "convert_image", handler: handleConvertImage,
 			src: "in.png", dst: "out/small.jpg",
 			extra: map[string]any{"width": 32, "quality": 90},
-			argv: func(src, dst string) []string {
-				return []string{"-y", "-i", src, "-vf", "scale=32:-1", "-q:v", strconv.Itoa(qualityToQV(90)), dst}
+			argv: func(src string) []string {
+				return []string{"-y", "-format_whitelist", sourceFormats, "-i", src, "-vf", "scale=32:-1", "-q:v", strconv.Itoa(qualityToQV(90))}
 			},
 		},
 		{
 			name: "thumbnail", handler: handleThumbnail,
 			src: "clip.mp4", dst: "thumbs/t.jpg",
 			extra: map[string]any{"timestamp": "00:00:05"},
-			argv: func(src, dst string) []string {
-				return []string{"-y", "-ss", "00:00:05", "-i", src, "-frames:v", "1", "-vf", "scale=320:-1", dst}
+			argv: func(src string) []string {
+				return []string{"-y", "-ss", "00:00:05", "-format_whitelist", sourceFormats, "-i", src, "-frames:v", "1", "-vf", "scale=320:-1"}
 			},
 		},
 		{
 			name: "extract_audio", handler: handleExtractAudio,
 			src: "clip.mp4", dst: "audio/a.mp3",
 			extra: map[string]any{"codec": "mp3", "bitrate": "192k"},
-			argv: func(src, dst string) []string {
-				return []string{"-y", "-i", src, "-vn", "-acodec", "mp3", "-b:a", "192k", dst}
+			argv: func(src string) []string {
+				return []string{"-y", "-format_whitelist", sourceFormats, "-i", src, "-vn", "-acodec", "mp3", "-b:a", "192k"}
 			},
 		},
 	}
@@ -682,9 +644,17 @@ func TestTransformHandlersWithFakeFFmpeg(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ffmpeg was not run: %v", err)
 			}
-			want := tc.argv(filepath.Join(root, tc.src), filepath.Join(root, tc.dst))
-			if strings.TrimSuffix(string(recorded), "\n") != strings.Join(want, "\n") {
-				t.Fatalf("argv:\n%s\nwant:\n%s", recorded, strings.Join(want, "\n"))
+			argv := strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n")
+			want := tc.argv(filepath.Join(root, tc.src))
+			if out := argv[len(argv)-1]; !slices.Equal(argv[:len(argv)-1], want) || filepath.Base(out) != filepath.Base(tc.dst) {
+				t.Fatalf("argv:\n%s\nwant:\n%s\nand an output named like %s", recorded, strings.Join(want, "\n"), tc.dst)
+			}
+			dst := filepath.Join(root, tc.dst)
+			if data, err := os.ReadFile(dst); err != nil || string(data) != "fake" {
+				t.Fatalf("destination = %q, %v", data, err)
+			}
+			if names := dirNames(t, filepath.Dir(dst)); len(names) != 1 {
+				t.Errorf("files left beside the destination: %v", names)
 			}
 		})
 	}
@@ -727,19 +697,168 @@ func TestTransformHandlersRejectUnsafeDestinations(t *testing.T) {
 	}
 }
 
-// A failed run reports an error and removes the output it created, without a
-// real ffmpeg.
-func TestFailedRunRemovesNewOutput(t *testing.T) {
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	return names
+}
+
+// A failed run leaves the destination as it was, whether or not it existed.
+func TestFailedRunLeavesDestinationAlone(t *testing.T) {
 	root := withRoot(t)
 	touch(t, root, "in.png")
+	old := filepath.Join(root, "old.jpg")
+	if err := os.WriteFile(old, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	fakeFFmpeg(t, 1)
 
-	got, isErr := resultText(t, mustCall(t, handleConvertImage, map[string]any{"source": "in.png", "destination": "out.jpg"}))
-	if !isErr || !strings.Contains(got, `"partial_output_removed":true`) {
-		t.Fatalf("expected a failure that removed the partial output, got: %s", got)
+	for _, dst := range []string{"new.jpg", "old.jpg"} {
+		got, isErr := resultText(t, mustCall(t, handleConvertImage, map[string]any{"source": "in.png", "destination": dst}))
+		if !isErr || !strings.Contains(got, `"exit_code":1`) {
+			t.Fatalf("%s: expected a failure, got: %s", dst, got)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "out.jpg")); !os.IsNotExist(err) {
-		t.Fatalf("partial output survived: %v", err)
+	if data, err := os.ReadFile(old); err != nil || string(data) != "original" {
+		t.Errorf("existing destination = %q, %v", data, err)
+	}
+	if names := dirNames(t, root); !slices.Equal(names, []string{"in.png", "old.jpg"}) {
+		t.Errorf("root holds %v", names)
+	}
+}
+
+// ffmpeg exits 0 without writing anything when nothing is selected, and some
+// formats write more than one file. Neither may replace the destination.
+func TestUnusableOutputIsNotPublished(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not available")
+	}
+	for name, script := range map[string]string{
+		"no output":     "exit 0",
+		"empty output":  `for out; do :; done; : > "$out"`,
+		"several files": `for out; do :; done; echo x > "$out"; echo y > "$out.seg"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := withRoot(t)
+			touch(t, root, "in.mp4")
+			dst := filepath.Join(root, "out.jpg")
+			if err := os.WriteFile(dst, []byte("original"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(t.TempDir(), "ffmpeg")
+			if err := os.WriteFile(bin, []byte("#!"+sh+"\n"+script+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(envFFmpeg, bin)
+			got, isErr := resultText(t, mustCall(t, handleThumbnail, map[string]any{"source": "in.mp4", "destination": "out.jpg"}))
+			if !isErr || !strings.Contains(got, `"error"`) {
+				t.Errorf("expected an explained failure, got: %s", got)
+			}
+			if data, err := os.ReadFile(dst); err != nil || string(data) != "original" {
+				t.Errorf("destination = %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// Replacing a file keeps its permissions, and a destination that is a symlink
+// keeps being one.
+func TestPublishKeepsModeAndSymlink(t *testing.T) {
+	root := withRoot(t)
+	touch(t, root, "in.png")
+	target := filepath.Join(root, "real.jpg")
+	if err := os.WriteFile(target, []byte("original"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.jpg", filepath.Join(root, "link.jpg")); err != nil {
+		t.Skipf("symlinks unsupported in this environment: %v", err)
+	}
+	fakeFFmpeg(t, 0)
+	if got, isErr := resultText(t, mustCall(t, handleConvertImage, map[string]any{"source": "in.png", "destination": "link.jpg"})); isErr {
+		t.Fatal(got)
+	}
+	info, err := os.Lstat(filepath.Join(root, "link.jpg"))
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v, %v", info, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "fake" {
+		t.Errorf("link target = %q, %v", data, err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, %v", info.Mode(), err)
+	}
+}
+
+// Playlists and concat scripts name other files by absolute path; ffmpeg must
+// refuse them as a source, whatever their extension.
+func TestPlaylistSourcesAreRefused(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed; skipping playlist integration test")
+	}
+	root := withRoot(t)
+	outside := filepath.Join(t.TempDir(), "private.wav")
+	mk := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", outside)
+	if out, err := mk.CombinedOutput(); err != nil {
+		t.Fatalf("could not create the sample: %v\n%s", err, out)
+	}
+	hls := "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n" + outside + "\n#EXT-X-ENDLIST\n"
+	concat := "ffconcat version 1.0\nfile '" + outside + "'\n"
+	for name, content := range map[string]string{"a.m3u8": hls, "b.mp3": hls, "c.ffconcat": concat, "d.mp4": concat} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, isErr := resultText(t, mustCall(t, handleExtractAudio, map[string]any{"source": name, "destination": "out/" + name + ".wav"}))
+		if !isErr {
+			t.Errorf("%s: accepted: %s", name, got)
+		}
+		if names := dirNames(t, filepath.Join(root, "out")); len(names) != 0 {
+			t.Errorf("%s: wrote %v", name, names)
+		}
+	}
+}
+
+// Ordinary files keep converting under the format whitelist.
+func TestSourceFormatsAcceptOrdinaryMedia(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed; skipping format integration test")
+	}
+	root := withRoot(t)
+	try := func(name string, gen []string, handler mediaHandler, dst string) {
+		t.Helper()
+		src := filepath.Join(root, name)
+		args := append([]string{"-v", "error", "-y"}, gen...)
+		if out, err := exec.Command(ffmpeg, append(args, src)...).CombinedOutput(); err != nil {
+			t.Logf("%s: this ffmpeg cannot create it: %s", name, out)
+			return
+		}
+		if got, isErr := resultText(t, mustCall(t, handler, map[string]any{"source": name, "destination": dst})); isErr {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	image := []string{"-f", "lavfi", "-i", "testsrc=duration=0.1:size=32x32:rate=10", "-frames:v", "1"}
+	for _, ext := range []string{"jpg", "png", "bmp", "webp", "tiff", "ico", "avif", "ppm"} {
+		try("i."+ext, image, handleConvertImage, "out/"+ext+".png")
+	}
+	// ffmpeg reads a GIF as an animation, which a single PNG cannot hold.
+	try("i.gif", image, handleThumbnail, "out/gif.png")
+	audio := []string{"-f", "lavfi", "-i", "sine=duration=0.2"}
+	for _, ext := range []string{"mp3", "aac", "flac", "wav", "ogg", "opus", "m4a", "wma", "aiff"} {
+		try("a."+ext, audio, handleExtractAudio, "out/"+ext+".mka")
+	}
+	video := []string{"-f", "lavfi", "-i", "testsrc=duration=0.3:size=32x32:rate=25"}
+	for _, ext := range []string{"mp4", "mkv", "webm", "mov", "avi", "flv", "wmv", "mpg", "ts"} {
+		try("v."+ext, video, handleThumbnail, "out/"+ext+".jpg")
 	}
 }
 
@@ -802,6 +921,32 @@ func TestNonRegularFilesRefused(t *testing.T) {
 	}
 	if dims := func() bool { _, _, ok := imageDimensions(filepath.Join(root, "pipe.jpg")); return ok }(); dims {
 		t.Error("imageDimensions read a FIFO")
+	}
+}
+
+// ~/storage/shared is a symlink in Termux: a recursive listing must enter the
+// root, or a directory below it, when that is one, and keep the caller's paths.
+func TestListMediaEntersSymlinkedDirectories(t *testing.T) {
+	real := withRoot(t)
+	touch(t, real, "dcim/cam/a.jpg")
+	if err := os.Symlink("dcim", filepath.Join(real, "alias")); err != nil {
+		t.Skipf("symlinks unsupported in this environment: %v", err)
+	}
+	link := filepath.Join(t.TempDir(), "shared")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	cfg = &config.Config{Root: link}
+
+	for path, want := range map[string]string{".": "dcim/cam/a.jpg", "dcim": "dcim/cam/a.jpg", "alias": "alias/cam/a.jpg"} {
+		text, isErr := resultText(t, mustCall(t, handleListMedia, map[string]any{"path": path, "recursive": true}))
+		var entries []mediaEntry
+		if err := json.Unmarshal([]byte(text), &entries); err != nil || isErr {
+			t.Fatalf("%q: %v: %s", path, err, text)
+		}
+		if len(entries) != 1 || entries[0].Path != want {
+			t.Errorf("path %q: got %+v, want %s", path, entries, want)
+		}
 	}
 }
 
