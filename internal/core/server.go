@@ -443,6 +443,7 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+// WriteHeader records the first status only: net/http ignores any later one.
 func (r *statusRecorder) WriteHeader(code int) {
 	if !r.wroteHeader {
 		r.status = code
@@ -451,6 +452,8 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Write records the 200 that net/http sends for a handler that writes a body
+// without setting a status.
 func (r *statusRecorder) Write(b []byte) (int, error) {
 	if !r.wroteHeader {
 		r.status = http.StatusOK

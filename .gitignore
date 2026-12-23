@@ -2,8 +2,8 @@
 bin/
 release/
 
-# Stray `go build` output at the repo root (one per cmd/ server). Keep in sync
-# with SERVICES in the Makefile and scripts/build-arm64.sh.
+# Stray `go build` output at the repo root: one binary per cmd/ server, the same
+# names as SERVICES in the Makefile and scripts/build-arm64.sh.
 /automation
 /calendar
 /clipboard

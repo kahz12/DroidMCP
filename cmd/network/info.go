@@ -58,9 +58,10 @@ func gatherNetworkInfo(ctx context.Context) networkInfo {
 	return out
 }
 
-// defaultGatewayFromProc reads /proc/net/route and returns the gateway for
-// the first 0.0.0.0/0 entry (lowest metric is good enough for our purpose).
-// Returns "" when the file is missing or no default route is present.
+// defaultGatewayFromProc reads /proc/net/route and returns the gateway of its
+// first 0.0.0.0/0 entry. Metrics are not compared: with several default routes
+// the answer is the one the kernel lists first. It returns "" when the file
+// cannot be read or there is no default route.
 func defaultGatewayFromProc() string {
 	f, err := os.Open(procRoutePath)
 	if err != nil {
@@ -79,17 +80,17 @@ func defaultGatewayFromProc() string {
 		if len(fields) < 3 {
 			continue
 		}
-		// Field 1 is destination (hex, little-endian). Default route is all zeros.
+		// Field 1 is the destination in hex; the default route is all zeros.
 		if fields[1] != "00000000" {
 			continue
 		}
-		// Field 2 is the gateway, also hex little-endian.
+		// Field 2 is the gateway, four octets in hex.
 		raw, err := hex.DecodeString(fields[2])
 		if err != nil || len(raw) != 4 {
 			continue
 		}
-		// /proc/net/route prints the gateway as a hex little-endian word,
-		// so the bytes come out in reverse-octet order.
+		// The kernel prints the address as one native-endian word, so on a
+		// little-endian CPU (every Android ABI) the octets come out reversed.
 		return net.IPv4(raw[3], raw[2], raw[1], raw[0]).String()
 	}
 	return ""

@@ -698,7 +698,7 @@ func copyDir(src, dst string) error {
 			return err
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			// Deliberately skip; see comment above.
+			// Not followed: its target may lie outside root.
 			return nil
 		}
 		rel, err := filepath.Rel(src, path)

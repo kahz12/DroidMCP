@@ -90,6 +90,8 @@ type guard struct {
 	refused error
 }
 
+// refuse keeps the first refusal of the run and returns err for the interpreter,
+// which stops the script on it.
 func (g *guard) refuse(err error) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -105,6 +107,9 @@ func (g *guard) firstRefusal() error {
 	return g.refused
 }
 
+// exec starts one external command of the script, or refuses it. What it
+// returns decides how the script goes on: an interp.ExitStatus is the command's
+// $?, which the script can handle, and any other error ends the run.
 func (g *guard) exec(ctx context.Context, args []string) error {
 	hc := interp.HandlerCtx(ctx)
 	path, err := g.allow.resolve(args[0])
@@ -119,6 +124,8 @@ func (g *guard) exec(ctx context.Context, args []string) error {
 	cmd.Args = args
 	cmd.Env = env
 	cmd.Dir = hc.Dir
+	// A nil *os.File held in the interface is not a nil reader: os/exec would
+	// start the child with its standard input closed instead of on /dev/null.
 	if f, ok := hc.Stdin.(*os.File); !ok || f != nil {
 		cmd.Stdin = hc.Stdin
 	}
@@ -140,16 +147,20 @@ func (g *guard) exec(ctx context.Context, args []string) error {
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		// ErrWaitDelay: the command ended with status 0, but something it left
+		// running still held its output.
 		return nil
 	case errors.As(err, &exitErr):
 		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			// 128+n is how a shell reports a command killed by signal n.
 			return interp.ExitStatus(uint8(128 + int(status.Signal())))
 		}
 		return interp.ExitStatus(uint8(exitErr.ExitCode()))
 	default:
+		// The command could not be started, which a shell reports as 126.
 		_, _ = fmt.Fprintln(hc.Stderr, err)
 		return interp.ExitStatus(126)
 	}

@@ -44,15 +44,18 @@ type fetchOptions struct {
 	Timeout   time.Duration
 	NoCache   bool
 
-	// WaitSelector, if set, makes fetch retry until the response body matches
-	// the CSS selector or until WaitAttempts is exhausted. This is a poor
-	// substitute for a JS engine but covers the "the page returns an empty
-	// shell on first GET" case (server-rendered + lazy data fetch).
+	// WaitSelector, if set, makes fetch request the page up to WaitAttempts
+	// times, WaitInterval apart, until the body matches the CSS selector. It
+	// covers servers that answer the first GET with an empty shell while they
+	// prepare the data. No JavaScript runs, so content a page builds in the
+	// browser never appears however long it waits.
 	WaitSelector string
 	WaitAttempts int
 	WaitInterval time.Duration
 }
 
+// normalize fills in the defaults and clamps the retry options, which bounds how
+// long one call can go on requesting the same page.
 func (o *fetchOptions) normalize() {
 	if o.UserAgent == "" {
 		o.UserAgent = defaultUserAgent
@@ -76,9 +79,9 @@ func (o *fetchOptions) normalize() {
 	}
 }
 
-// safeClient is the package-wide http.Client. It uses the SSRF transport and
-// re-validates every redirect target. Built once at init() so each fetch is
-// just a Do() call.
+// safeClient is the http.Client every fetch goes through. It uses the SSRF-safe
+// transport and re-validates every redirect target. There is a single one so
+// fetches to the same host can reuse its idle connections.
 var safeClient = &http.Client{
 	Transport:     newSafeTransport(),
 	CheckRedirect: safeCheckRedirect,
@@ -176,6 +179,8 @@ var inflight = struct {
 	calls map[string]*flight
 }{calls: map[string]*flight{}}
 
+// flight is one fetch in progress. res and err are written before done is
+// closed, so whoever waits on done can read them without the lock.
 type flight struct {
 	done chan struct{}
 	res  *cachedResponse
@@ -223,6 +228,8 @@ func fetchShared(ctx context.Context, key string, opts fetchOptions) (*cachedRes
 	return f.res.clone(), nil
 }
 
+// doRequest sends one GET and reads the whole body. One over maxBodyBytes is an
+// error rather than a cut page, which the tools would take for the full one.
 func doRequest(ctx context.Context, opts fetchOptions) (*cachedResponse, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()

@@ -23,11 +23,12 @@ func allowPublicNetworks() bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
-// isPrivateIP reports whether ip is in a range we consider safe to scan
-// without explicit opt-in: RFC1918, loopback, link-local (IPv4 169.254/16
-// and IPv6 fe80::/10), IPv6 ULA (fc00::/7) and unspecified. CGNAT
-// (100.64.0.0/10) is included because while it is reserved it shows up on
-// some carrier networks and the user is plausibly authorised to scan it.
+// isPrivateIP reports whether ip may be scanned without the operator's opt-in:
+// RFC1918, loopback, link-local (unicast 169.254/16 and fe80::/10, and
+// link-local multicast), IPv6 ULA (fc00::/7) and the unspecified address, which
+// a dial takes as the device itself. CGNAT (100.64.0.0/10) counts too: Go's
+// IsPrivate leaves it out, but it is not routed on the internet and Tailscale
+// gives its devices addresses in it.
 func isPrivateIP(ip net.IP) bool {
 	if ip == nil {
 		return false
@@ -81,9 +82,9 @@ func validateCIDR(cidr string) (*net.IPNet, error) {
 	if allowPublicNetworks() {
 		return ipnet, nil
 	}
-	// A CIDR is "private" if its network address is private. We don't try
-	// to validate every address inside it; the policy is at the network
-	// boundary.
+	// The network address decides for the whole subnet. scanSubnet stops after
+	// maxScanHosts addresses, a /20, and every private range a host can have an
+	// address in is wider than that, so all it probes lies in the same range.
 	if !isPrivateIP(ipnet.IP) {
 		return nil, fmt.Errorf("%w: %s", errPublicTarget, cidr)
 	}

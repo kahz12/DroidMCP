@@ -8,7 +8,7 @@
 #
 #   -trimpath           : remove $GOPATH / build host paths from the binary
 #   -ldflags '-s -w'    : strip symbol table + DWARF
-#   -ldflags '-buildid=': zero out the link-time random build ID
+#   -ldflags '-buildid=': leave the Go build ID empty (it hashes build settings)
 #   -ldflags '-X ...Version=<v>': stamp the build version (from the git tag)
 #
 # A SHA256SUMS file is generated alongside the binaries so operators can

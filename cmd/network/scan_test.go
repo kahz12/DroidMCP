@@ -23,13 +23,14 @@ func TestIPv4Roundtrip(t *testing.T) {
 }
 
 func TestScanSubnetCancelsOnContext(t *testing.T) {
-	// Use a /24 of TEST-NET-1 (203.0.113.0/24) — public, but we use the
-	// CIDR struct directly so validateCIDR is not in the path. The test
-	// validates that scanSubnet honours ctx, not the policy.
+	// 203.0.113.0/24 is TEST-NET-3, reserved for documentation, so no host
+	// answers. It is not a private range, but scanSubnet does not apply the
+	// target policy (validateCIDR does): what is tested is that it honours ctx.
 	_, ipnet, _ := net.ParseCIDR("203.0.113.0/24")
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Cancel immediately; scanSubnet should return promptly with ctx.Err.
+	// Cancelled before the scan starts, so scanSubnet has to return ctx.Err()
+	// without probing the 254 hosts.
 	cancel()
 	start := time.Now()
 	_, err := scanSubnet(ctx, ipnet)
@@ -42,10 +43,9 @@ func TestScanSubnetCancelsOnContext(t *testing.T) {
 }
 
 func TestScanSubnetCappedReturnsAllScanned(t *testing.T) {
-	// /16 = 65536 hosts, must be capped to maxScanHosts=4096. We don't
-	// actually want to run thousands of dials, so use a very short ctx
-	// timeout — scanSubnet should bail out promptly and the cap warning
-	// (or ctx error) is what we care about.
+	// A /16 has 65536 addresses, over the maxScanHosts cap of 4096. The short
+	// timeout keeps the test from dialing them; either error it can end with,
+	// the cap or the deadline, says that the result is partial.
 	_, ipnet, _ := net.ParseCIDR("10.255.0.0/16")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()

@@ -1,7 +1,8 @@
-// Tiny in-process LRU for fetch responses. Same-session repeats (LLM
-// re-asking for the same page) are cheap; new URLs evict the oldest entry
-// once we hit the cap. Entries also have a TTL so a long-lived process does
-// not return week-old HTML.
+// In-process LRU cache for fetch responses. Several tool calls in a row tend to
+// read the same page (its text, then its links, then a table), and the cache
+// answers all but the first without another request. The least recently used
+// entries are dropped once the count or the total size passes its cap, and each
+// entry expires after a TTL so a long-lived process does not serve old pages.
 package main
 
 import (
@@ -14,7 +15,10 @@ import (
 const (
 	cacheDefaultMax = 64
 	cacheDefaultTTL = 5 * time.Minute
-	cacheMaxBytes   = 32 << 20 // Bound retained response bodies on mobile devices.
+	// cacheMaxBytes caps what all entries hold together. The entry count alone
+	// would allow cacheDefaultMax bodies of maxBodyBytes each, 640 MiB, which a
+	// phone cannot spare.
+	cacheMaxBytes = 32 << 20
 )
 
 // cachedResponse is exactly what a handler needs to skip the network round
@@ -53,6 +57,8 @@ func (r *cachedResponse) clone() *cachedResponse {
 	return &out
 }
 
+// lruEntry is one cached response, with its cost against the byte budget and the
+// moment it stops being served.
 type lruEntry struct {
 	key       string
 	val       *cachedResponse
@@ -60,6 +66,9 @@ type lruEntry struct {
 	expiresAt time.Time
 }
 
+// lruCache holds the entries in ll, most recently used first, and finds them by
+// key through items. bytes is the sum of their sizes. Tests replace clock to
+// check expiry without waiting.
 type lruCache struct {
 	mu       sync.Mutex
 	max      int
@@ -97,6 +106,9 @@ func (c *lruCache) removeElement(el *list.Element) {
 	c.bytes -= e.size
 }
 
+// Get returns the live entry under key and marks it as the most recently used.
+// The response is the one the cache holds, so callers clone it before they pass
+// it on.
 func (c *lruCache) Get(key string) (*cachedResponse, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -113,6 +125,9 @@ func (c *lruCache) Get(key string) (*cachedResponse, bool) {
 	return e.val, true
 }
 
+// Set stores val under key in place of any previous entry, then drops the least
+// recently used ones until both caps hold. A response larger than the whole
+// byte budget is not stored: it would only push everything else out.
 func (c *lruCache) Set(key string, val *cachedResponse) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

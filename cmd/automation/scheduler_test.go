@@ -104,8 +104,8 @@ func TestFireDueSkipsTaskStillRunning(t *testing.T) {
 	waitStarted(t, f)
 	s.now = func() time.Time { return t0.Add(2 * time.Hour) }
 	s.fireDue(context.Background())
-	// Bounded, so a broken check fails here instead of waiting for a run that
-	// is never released.
+	// runNow must refuse at once. The timeout keeps the test from waiting
+	// forever on f.release if a second run is started instead.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if _, err := s.runNow(ctx, "slow"); err != errAlreadyRunning {

@@ -65,7 +65,7 @@ func mustCall(t *testing.T, h func(context.Context, mcp.CallToolRequest) (*mcp.C
 	return res
 }
 
-// writePNG creates a w×h PNG at the given root-relative path and returns nothing.
+// writePNG creates a w×h PNG at rel, a path relative to root.
 func writePNG(t *testing.T, root, rel string, w, h int) {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

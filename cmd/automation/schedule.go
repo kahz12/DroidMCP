@@ -77,6 +77,8 @@ var cronMacros = map[string]string{
 	"@hourly":   "0 * * * *",
 }
 
+// cronField describes one field of an expression: what error messages call it,
+// the range of its values and the names it accepts besides numbers.
 type cronField struct {
 	name     string
 	min, max int
@@ -127,6 +129,8 @@ func parseCron(expr string) (*cronSpec, error) {
 	}, nil
 }
 
+// parse reads one field into a bitset of the values it matches. A step after a
+// single value, as in "5/15", runs from that value to the end of the range.
 func (f cronField) parse(s string) (uint64, error) {
 	var bits uint64
 	for _, part := range strings.Split(s, ",") {
@@ -188,9 +192,9 @@ func (f cronField) value(s string) (int, error) {
 // across a gap.
 //
 // Every step has to end up later than t. When the wall time it aims for does not
-// exist, because the clocks go forward over it, time.Date answers with one an
-// hour to either side: west of UTC the earlier one, which can be t itself.
-// Those steps move on in absolute time instead, past the missing hour.
+// exist, because the clocks go forward over it, time.Date answers with a time on
+// either side of the gap: west of UTC the earlier one, which can be t itself.
+// Those steps move on in absolute time instead, past the gap.
 func (c *cronSpec) next(t time.Time, loc *time.Location) time.Time {
 	t = t.In(loc)
 	start := t
@@ -230,6 +234,8 @@ func laterOf(a, b time.Time) time.Time {
 	return b
 }
 
+// dayMatches reports whether t's day satisfies both day fields, or either one
+// when neither starts with "*" (see cronSpec).
 func (c *cronSpec) dayMatches(t time.Time) bool {
 	dom := c.dom&(1<<uint(t.Day())) != 0
 	dow := c.dow&(1<<uint(t.Weekday())) != 0

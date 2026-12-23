@@ -3,6 +3,91 @@
 Notable changes to DroidMCP. Versions follow the git tags; each tagged release
 ships one ARM64 binary per server plus a cosign-signed `SHA256SUMS`.
 
+## [Unreleased]
+
+Fixes from a second review of the whole codebase, most of them in what the
+servers hand to the programs they run and in `mcp-calendar`'s recurring events.
+
+### Security
+
+- Go 1.26.12. govulncheck reported three vulnerabilities reachable from the
+  servers in the `net/http` of Go 1.26.11: GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052.
+- Programs started by any server no longer inherit the variables whose names
+  look like credentials (`DROIDMCP_*_KEY`, `GITHUB_TOKEN`, …). `read_env`
+  redacted them, but an allowlisted `env`, or `echo "$GITHUB_TOKEN"` in an
+  `mcp-automation` script, returned them to the model. Scripts cannot read
+  `/proc/<pid>/environ` through a redirection either.
+- `env_extra`, in `run_command` and `create_task`, refused only `LD_*` and
+  `DYLD_*`. `BASH_ENV`, `ENV`, `BASH_FUNC_*`, `SHELLOPTS`, `BASHOPTS` and `PATH`
+  also make an allowlisted shell script run other code, and are refused too.
+- `install_pkg` accepts only the name of a package. A path to a local `.deb`
+  ran its install scripts outside the allowlist, and a name ending in `-` made
+  apt remove the package.
+- `mcp-media` refuses playlists and scripts as sources (`.m3u8`, `concat`, …):
+  ffmpeg opened the files they name, also outside `DROIDMCP_ROOT`.
+- `mcp-sqlite`: a UTF-8 byte order mark hid `ATTACH DATABASE` and
+  `VACUUM … INTO` from the check that refuses them.
+- `send_sms` and `termux_sms_send` take at most 10 recipients per call, since
+  the rate limit counts calls and every recipient is a billed message. A number
+  given twice gets one message.
+
+### Fixed
+
+- `mcp-calendar`:
+  - `update_event` with a new `start` for a later occurrence of a series moved
+    the whole series there, and the occurrences before it were lost. The series
+    now takes the new time of day and keeps its days.
+  - Changing the time of a series brought back the occurrences deleted from it
+    and duplicated the ones changed individually, and could drop the last one.
+  - One event that could not be parsed hid every other event of its calendar;
+    it is now reported in `notes`.
+  - All-day events at the edges of a range could be missing, and so could the
+    last day of a series whose `UNTIL` is a date or has no zone, west of UTC.
+- `mcp-media`: a failed conversion destroyed the file that was already at
+  `destination`. ffmpeg now writes to a temporary file that takes its place only
+  when the run succeeds, and a run that produces nothing is an error.
+- `mcp-sqlite`:
+  - Of several columns with the same name, as in a `JOIN`, only the last one was
+    returned.
+  - Dates came back rewritten (`2026-01-05` as `2026-01-05T00:00:00Z`), so using
+    one in a `WHERE` found nothing. They are returned as they are stored.
+  - An `execute` that failed between `BEGIN` and `COMMIT` left its transaction
+    open: later writes reported success and were lost on restart. It is now
+    rolled back.
+- `mcp-automation`: in time zones that change their clocks, computing the next
+  run of some cron schedules never ended. Interval tasks no longer run late by
+  the time the phone spent suspended.
+- `mcp-scraper`: pages that are not in UTF-8 came out garbled; the text of
+  neighbouring cells and blocks was joined (`202415`); and `extract_table` left
+  out the `<th>` that starts a row, shifting the other cells.
+- `search_sms` with a sender's name (`BBVA`) matched every message, and one with
+  digits in it (`INFO24`) matched other people's numbers; names are compared as
+  text. `get_contact` with a `number` that has no digits is refused.
+- `search_files` and recursive `list_media` found nothing in a directory that is
+  a symlink, such as Termux's `~/storage/shared`.
+- A command that ends well and leaves a daemon running was reported as failed.
+- `duration_minutes` and `interval_seconds` sent as `null`, as some clients do
+  with an omitted argument, were read as zero and refused.
+- `mcp-github`: `labels` in `create_issue` and `label_issue` declares the type of
+  its items; some clients refuse a tool without it.
+
+### Upgrading
+
+- **Building from source needs Go 1.26.12 or later.** Termux ships 1.27.3; run
+  `pkg upgrade golang` if yours is older.
+- **Tasks and commands that need a credential** from the server's environment no
+  longer see it. Have the script read it from a file, or pass it in `env_extra`
+  (stored in plain text for `mcp-automation` tasks).
+- **`env_extra` with `PATH`** is refused; set it in the server's environment. In
+  a script, a changed `PATH` no longer reaches the commands it starts.
+- **`convert_image`, `thumbnail` and `extract_audio`** no longer return
+  `partial_output_removed`: a failed run leaves nothing to remove.
+- **`query` and `export_csv`**: repeated columns are named `id`, `id_2`, …, and
+  dates have the format they are stored in.
+- **`update_event`** no longer changes the days of a recurring event, nor turns
+  it from all-day to timed; the call fails and says why.
+
 ## [0.4.2] — 2026-12-01
 
 A new server, `mcp-calendar`, and the fixes from a review of the whole
@@ -304,6 +389,7 @@ server on a real device (Android 15, Termux) with an MCP client.
 [v0.1.0](https://github.com/kahz12/DroidMCP/releases/tag/v0.1.0) are described
 on their GitHub release pages.
 
+[Unreleased]: https://github.com/kahz12/DroidMCP/compare/v0.4.2...HEAD
 [0.4.2]: https://github.com/kahz12/DroidMCP/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/kahz12/DroidMCP/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kahz12/DroidMCP/compare/v0.3.0...v0.4.0

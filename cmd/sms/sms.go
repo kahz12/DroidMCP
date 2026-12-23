@@ -216,8 +216,8 @@ func msgString(m map[string]any, key string) string {
 	return fmt.Sprintf("%v", v)
 }
 
-// normalizeNumber strips spaces, dashes, dots and parentheses so numbers that
-// differ only in formatting compare equal. A leading "+" is preserved.
+// normalizeNumber keeps only the digits of s and any "+", so numbers that differ
+// only in formatting (spaces, dashes, dots, parentheses) compare equal.
 func normalizeNumber(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))

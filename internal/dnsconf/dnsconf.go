@@ -38,6 +38,7 @@ func Path() string {
 	return ""
 }
 
+// termuxPath returns where Termux keeps its resolv.conf, whether it exists or not.
 func termuxPath() string {
 	prefix := os.Getenv("PREFIX")
 	if prefix == "" {
@@ -80,6 +81,8 @@ func Install() []string {
 	return install(net.DefaultResolver, SystemPath, termuxPath())
 }
 
+// install does the work of Install on any resolver and pair of paths, so tests
+// leave net.DefaultResolver alone. Entries that are not IP addresses are skipped.
 func install(r *net.Resolver, system, termux string) []string {
 	if _, err := os.Stat(system); err == nil {
 		return nil

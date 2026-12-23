@@ -26,7 +26,7 @@ type historyEntry struct {
 	Truncated bool
 }
 
-// clipboardHistory is a bounded ring of recent writes. Eviction is FIFO: the
+// clipboardHistory is a bounded queue of recent writes. Eviction is FIFO: the
 // oldest entry is dropped when either the entry-count or total-byte cap is
 // exceeded. Reads (get_clipboard) do not push to history; only writes do.
 type clipboardHistory struct {
@@ -46,6 +46,9 @@ func newHistoryFromEnv() *clipboardHistory {
 	}
 }
 
+// intFromEnv reads a limit from the environment. A value that is not a number or
+// is below min gives def, and one above max is cut to max, so a mistyped
+// variable cannot disable the history or let it grow without bound.
 func intFromEnv(name string, def, min, max int) int {
 	raw := os.Getenv(name)
 	if raw == "" {
@@ -61,6 +64,7 @@ func intFromEnv(name string, def, min, max int) int {
 	return v
 }
 
+// int64FromEnv is intFromEnv for a byte count.
 func int64FromEnv(name string, def, min, max int64) int64 {
 	raw := os.Getenv(name)
 	if raw == "" {
@@ -76,6 +80,8 @@ func int64FromEnv(name string, def, min, max int64) int64 {
 	return v
 }
 
+// Push records a write. It stores a copy, cut to maxStoredEntryBytes, so the
+// history neither shares the caller's slice nor keeps a large one alive.
 func (h *clipboardHistory) Push(content []byte, source string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -100,6 +106,7 @@ func (h *clipboardHistory) Push(content []byte, source string) {
 	h.evict()
 }
 
+// evict drops the oldest entries until both caps hold. The caller holds h.mu.
 func (h *clipboardHistory) evict() {
 	for len(h.entries) > 0 && (len(h.entries) > h.maxEntries || h.curBytes > h.maxBytes) {
 		ev := h.entries[0]

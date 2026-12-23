@@ -334,6 +334,10 @@ func occurrences(obj caldav.CalendarObject, calName string, from, to time.Time, 
 	return out
 }
 
+// expandMaster returns the occurrences that ev, the main event of a calendar
+// object, has in [from, to): its own times, or the ones its recurrence
+// generates. Those that overrides replaces, keyed by their original start in
+// Unix time, are left out; occurrences adds the replacements.
 func expandMaster(id, calName string, ev *ical.Component, overrides map[int64]*ical.Component, from, to time.Time, loc *time.Location, notes *[]string) []eventView {
 	start, end, allDay, err := eventTimes(ev, loc)
 	if err != nil {

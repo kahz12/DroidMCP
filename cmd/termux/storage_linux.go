@@ -7,10 +7,10 @@ import (
 	"syscall"
 )
 
-// statStorage fills a storageEntry from statfs(2). Available reflects the
-// space usable by an unprivileged caller (f_bavail), while Used is computed
-// against the true free count (f_bfree) so reserved blocks are not counted
-// as used space twice.
+// statStorage fills a storageEntry from statfs(2). Available is the space an
+// unprivileged process can use (f_bavail). Used is measured against all free
+// blocks (f_bfree), which include the ones reserved for root, so reserved space
+// counts as neither used nor available and the two do not add up to the total.
 func statStorage(path string) storageEntry {
 	entry := storageEntry{Path: path}
 	var st syscall.Statfs_t

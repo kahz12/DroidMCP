@@ -1,6 +1,6 @@
 module github.com/kahz12/droidmcp
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/PuerkitoBio/goquery v1.13.0

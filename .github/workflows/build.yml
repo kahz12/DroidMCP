@@ -98,12 +98,11 @@ jobs:
       # gosec runs on the job's Go rather than through securego/gosec's Docker
       # action: that image bundles its own Go (with GOTOOLCHAIN=local), which
       # falls behind the go directive in go.mod and then cannot load the
-      # module at all. Mirror the gosec excludes declared in .golangci.yml so
-      # the standalone binary applies the same policy as the lint job;
-      # rationale for each rule lives there (linters.settings.gosec.excludes).
-      # This run does not read .golangci.yml, so an exception for a single
-      # line goes in the code as `#nosec <rule> -- <reason>`, which both runs
-      # honour.
+      # module at all. It does not read .golangci.yml, so -exclude repeats the
+      # list declared there (linters.settings.gosec.excludes, with the reason
+      # for each rule) and both jobs apply the same policy. For the same
+      # reason, an exception for a single line is written in the code as
+      # `#nosec <rule> -- <reason>`, which both runs honour.
       - name: Run gosec
         run: go run github.com/securego/gosec/v2/cmd/gosec@v2.29.0 -exclude=G104,G115,G204,G301,G304,G306,G404 ./...
 

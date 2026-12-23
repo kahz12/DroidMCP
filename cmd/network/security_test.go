@@ -61,7 +61,8 @@ func TestValidateCIDRBlocksPublic(t *testing.T) {
 		t.Fatal("expected public CIDR to be rejected")
 	}
 	if !strings.Contains(mustErr(validateCIDR("1.1.1.0/24")).Error(), "private") {
-		// We at least want the message to surface the policy.
+		// The caller has to learn that the policy refused the target, not that
+		// the CIDR was malformed.
 		t.Errorf("expected policy mention, got %v", mustErr(validateCIDR("1.1.1.0/24")))
 	}
 }

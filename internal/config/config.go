@@ -32,8 +32,8 @@ const (
 
 // defaultPorts gives every server its own DROIDMCP_PORT default, so several can
 // run side by side without any port configuration. The keys are the names each
-// cmd/<name> passes to LoadConfig; keep the port tables in README.md,
-// docs/README.es.md, docs/usage.md and docs/usage.es.md in sync.
+// cmd/<name> passes to LoadConfig. The port tables in README.md,
+// docs/README.es.md, docs/usage.md and docs/usage.es.md repeat these values.
 var defaultPorts = map[string]int{
 	"filesystem":    3000,
 	"github":        3001,
@@ -182,9 +182,9 @@ func LoadConfig(server string) (*Config, error) {
 	v.SetDefault("TRANSPORT", TransportHTTP)
 
 	v.SetEnvPrefix(envPrefix)
-	// AutomaticEnv looks a key up as DROIDMCP_<KEY>. The replacer maps a dotted
-	// key such as "tls.cert" to DROIDMCP_TLS_CERT; the keys read here (PORT,
-	// ROOT, TRANSPORT) have no dots, so it only matters for a dotted key.
+	// AutomaticEnv looks a key up as DROIDMCP_<KEY>. The replacer lets a dotted
+	// key such as "tls.cert" be read from DROIDMCP_TLS_CERT, since a variable
+	// name cannot hold a dot; PORT, ROOT and TRANSPORT are looked up as they are.
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 

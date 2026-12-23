@@ -58,6 +58,7 @@ func (c clock) on(t time.Time) time.Time {
 	return time.Date(y, m, d, c.hour, c.min, c.sec, 0, c.zone)
 }
 
+// sameDay reports whether a and b fall on the same date in loc.
 func sameDay(a, b time.Time, loc *time.Location) bool {
 	return a.In(loc).Format(icalDate) == b.In(loc).Format(icalDate)
 }
@@ -119,8 +120,9 @@ func retimeSeries(cal *ical.Calendar, ev *ical.Component, ch timeChange, loc *ti
 		}
 		from, newClock = ch.start.t, clockOf(ch.start.t, zone)
 	case ch.end != nil:
-		// The occurrence that starts that day before end, or else the one that
-		// ends that day now, for events that run past midnight.
+		// The occurrence that starts on the day of end and before it. Failing
+		// that, the one whose current length takes it into that day: an event
+		// that runs past midnight starts the day before it ends.
 		day := ch.end.t
 		occ, ok := occurrenceWhere(set, start, day, func(t time.Time) bool {
 			return sameDay(t, day, loc) && (allDay || t.Before(day))
@@ -168,7 +170,8 @@ func retimeSeries(cal *ical.Calendar, ev *ical.Component, ch timeChange, loc *ti
 			moved = newClock.on(slot)
 			rp.Value = sameForm(rp.Value, slot, moved)
 		}
-		// An instance given times of its own keeps them.
+		// An instance moved to another time stays there. One that only lasts
+		// longer or shorter than the series moves with it and keeps its length.
 		s, e, day, err := eventTimes(child, loc)
 		if err != nil || day != allDay || !s.Equal(slot) {
 			continue
@@ -200,7 +203,8 @@ func moveClock(ev *ical.Component, from, to clock) error {
 			}
 			values := strings.Split(props[i].Value, ",")
 			for j, v := range values {
-				// Dates, and times other than the series' own, stay.
+				// Values at the series' own time of day move with it. Dates and
+				// other times are left as they are.
 				if t, date, err := propTime(&props[i], v, from.zone); err == nil && !date && t.Equal(from.on(t)) {
 					values[j] = sameForm(v, t, to.on(t))
 				}
@@ -246,6 +250,8 @@ type span struct {
 	d    time.Duration
 }
 
+// lengthOf returns the span from start to end. The days of an all-day event are
+// rounded because the day of a daylight-saving change lasts 23 or 25 hours.
 func lengthOf(start, end time.Time, allDay bool) span {
 	if allDay {
 		return span{days: max(1, int(end.Sub(start).Round(24*time.Hour)/(24*time.Hour)))}
@@ -253,6 +259,7 @@ func lengthOf(start, end time.Time, allDay bool) span {
 	return span{d: end.Sub(start)}
 }
 
+// after returns the end of an event of this length that starts at t.
 func (s span) after(t time.Time) time.Time {
 	return t.AddDate(0, 0, s.days).Add(s.d)
 }

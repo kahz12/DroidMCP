@@ -11,9 +11,8 @@ import (
 	"time"
 )
 
-// Most tests need real executables. /bin/sh and /bin/echo are present on
-// every Termux/Linux system we target; if they're missing the host is
-// non-conformant and we skip rather than failing.
+// requireSh skips a test that starts real programs when the host has no
+// /bin/sh. Every Android and Linux system the servers target has one.
 func requireSh(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat("/bin/sh"); err != nil {
@@ -214,8 +213,8 @@ func TestRunCommandAppliesCwd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// On macOS /tmp is a symlink, but t.TempDir resolves it. On Linux/Termux
-	// the prefix should match exactly.
+	// The shell may print the directory with its symlinks resolved (on macOS the
+	// temp directory sits behind one), so the same last component is enough.
 	got := strings.TrimSpace(res.Stdout)
 	if !strings.HasPrefix(got, filepath.Clean(dir)) && !strings.HasSuffix(got, filepath.Base(dir)) {
 		t.Errorf("expected pwd to match cwd %q, got %q", dir, got)
@@ -447,7 +446,8 @@ func TestRunCommandTruncatesLargeOutput(t *testing.T) {
 	}
 }
 
-// Sanity: errors.As on exec.ExitError works as expected.
+// A program that ends with a non-zero status did run, so the status comes back
+// in the result and not as an error.
 func TestExitErrorIsExecExitError(t *testing.T) {
 	requireSh(t)
 	t.Setenv(allowlistEnv, allowAll)

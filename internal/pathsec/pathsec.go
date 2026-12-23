@@ -89,6 +89,9 @@ func CheckNoSymlinkEscape(absRoot, absTarget string) error {
 	return checkResolved(realRoot, absTarget, 0)
 }
 
+// checkResolved is the walk behind CheckNoSymlinkEscape: it goes up from target
+// to the first ancestor that exists and checks where that one really is. hops
+// counts the dangling links already followed to get to target.
 func checkResolved(realRoot, target string, hops int) error {
 	cur := target
 	for {

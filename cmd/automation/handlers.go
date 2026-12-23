@@ -60,9 +60,10 @@ func handleCreateTask(_ context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	return core.JSONResult(sched.view(t))
 }
 
-// buildTask validates a create_task call. Everything that would make the task
-// fail later — a syntax error, a command outside the allowlist, a schedule
-// that never fires, a missing cwd — is rejected now.
+// buildTask validates a create_task call. Whatever would only surface when the
+// task runs, with nobody watching — a syntax error, a command outside the
+// allowlist, a schedule that never fires, a missing cwd — is rejected here,
+// where the caller still sees the reason.
 func buildTask(req mcp.CallToolRequest, now time.Time) (task, error) {
 	script, err := req.RequireString("script")
 	if err != nil {

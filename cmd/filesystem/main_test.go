@@ -375,8 +375,6 @@ func TestSearchFilesGlobAndRegex(t *testing.T) {
 	})
 }
 
-// search_files walks the whole tree, so it must stop once the request is
-// cancelled instead of finishing the walk.
 // ~/storage/shared is a symlink in Termux: a search must enter the root, or a
 // directory below it, when that is one.
 func TestSearchFilesEntersSymlinkedDirectories(t *testing.T) {
@@ -404,6 +402,8 @@ func TestSearchFilesEntersSymlinkedDirectories(t *testing.T) {
 	}
 }
 
+// search_files walks the whole tree, so it must stop once the request is
+// cancelled instead of finishing the walk.
 func TestSearchFilesStopsWhenCancelled(t *testing.T) {
 	root := withRoot(t)
 	writeTree(t, map[string]string{filepath.Join(root, "a.txt"): "x"})

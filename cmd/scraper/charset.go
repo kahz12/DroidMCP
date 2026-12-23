@@ -45,8 +45,8 @@ func toUTF8(body []byte, contentType string) []byte {
 			return body
 		}
 		// windows-1252 is also the answer when the page announces nothing and its
-		// first kilobyte is ASCII. A UTF-8 page with a few broken bytes further on
-		// must not be read as that.
+		// first kilobyte is ASCII. A UTF-8 page with a few invalid bytes further
+		// on must not be read as that.
 		if name == "windows-1252" && !certain && mostlyUTF8(body) {
 			return body
 		}

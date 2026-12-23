@@ -118,6 +118,8 @@ func scanSubnet(ctx context.Context, ipnet *net.IPNet) ([]scannedHost, error) {
 	return hosts, nil
 }
 
+// collectResults turns the open ports found per address into a list of hosts.
+// Addresses and ports are sorted by value, so 10.0.0.9 comes before 10.0.0.10.
 func collectResults(m map[string][]string) []scannedHost {
 	out := make([]scannedHost, 0, len(m))
 	for ip, ports := range m {

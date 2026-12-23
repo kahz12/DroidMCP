@@ -1,12 +1,13 @@
-// Ollama endpoint resolution and the HTTP client every tool goes through.
+// Parsing and validation of the Ollama address (client.go holds the HTTP client
+// that uses it).
 //
 // The threat model here is the mirror image of the scraper's. The scraper takes
 // a URL from the caller and must keep it away from the local network; this
 // server always talks to a local inference daemon, so the operator chooses the
 // destination (DROIDMCP_OLLAMA_HOST) and tool arguments never influence it.
-// What we guard against instead is the host pointing off-device, which would
-// ship every prompt to a third party: that requires an explicit opt-in via
-// DROIDMCP_LLMPROXY_ALLOW_REMOTE.
+// What it guards against instead is an address outside the local network, which
+// would ship every prompt to a third party: that requires an explicit opt-in
+// via DROIDMCP_LLMPROXY_ALLOW_REMOTE.
 package main
 
 import (
@@ -76,10 +77,11 @@ func parseBaseURL(raw string) (*url.URL, error) {
 	return &url.URL{Scheme: u.Scheme, Host: host}, nil
 }
 
-// validateBase refuses a base URL that leaves the device unless the operator
-// opted in. Loopback, RFC1918, link-local and CGNAT addresses all count as
-// local: running Ollama on a desktop on the same LAN is a legitimate setup for
-// a phone, while a public address means prompts leave the network.
+// validateBase refuses a base URL outside the device and its local network
+// unless the operator opted in. Loopback, RFC1918, link-local and CGNAT
+// addresses all count as local: running Ollama on a desktop on the same LAN is a
+// legitimate setup for a phone, while a public address means prompts leave the
+// network.
 func validateBase(base *url.URL, allowRemote bool) error {
 	if allowRemote {
 		return nil

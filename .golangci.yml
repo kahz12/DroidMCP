@@ -34,10 +34,13 @@ linters:
         - io.Copy
     gosec:
       excludes:
-        # G104 (errors unhandled) is already covered by errcheck.
+        # G104 (unchecked return values) repeats errcheck without its
+        # exclude-functions list above.
         - G104
-        # G115 (integer overflow on conversion) fires on `byte(n>>24)` style
-        # masks where the shift guarantees the value fits. Reviewed manually.
+        # G115 (integer overflow on conversion) does not see that the values
+        # converted here already fit: the octets of an IPv4 address, exit
+        # statuses and signal numbers, a file system's block size and the
+        # number of configured DNS servers.
         - G115
         # G204 (subprocess launched with a variable) describes what these
         # servers are for: mcp-termux's run_command starts the programs in
@@ -48,14 +51,16 @@ linters:
         # exiftool through DROIDMCP_MEDIA_*), with validated arguments. Nothing
         # goes through a system shell.
         - G204
-        # G301 (dir perms) / G306 (file perms) want 0750/0600. The filesystem
-        # MCP writes user-visible content, where 0755/0644 is the expected
-        # default for files the operator will later read or share.
+        # G301 (dir perms) / G306 (file perms) want 0750/0600. The servers that
+        # write under DROIDMCP_ROOT (filesystem, media, sqlite) create content
+        # the operator browses and shares, where 0755/0644 is the usual mode.
+        # State files, such as mcp-automation's tasks, are created private.
         - G301
         - G306
-        # G304 (file inclusion via variable) fires on every filepath.Join with
-        # user-controlled input; we already gate filesystem access through
-        # securePath, so the linter signal is dominated by false positives.
+        # G304 (file inclusion via variable) fires on every file opened by a
+        # computed path, which is all a file server does. Paths that come from
+        # a tool argument go through securePath first; the others are the
+        # servers' own state files and the system's resolv.conf.
         - G304
         # G404 (weak RNG) targets the retry jitter in mcp-github. The jitter
         # is purely for spreading retries; it carries no security guarantee.

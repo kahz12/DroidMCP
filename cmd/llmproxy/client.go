@@ -26,6 +26,7 @@ const maxResponseBytes = 32 << 20 // 32 MiB
 
 const dialTimeout = 5 * time.Second
 
+// client sends requests to one Ollama daemon, at base.
 type client struct {
 	base *url.URL
 	http *http.Client
@@ -106,6 +107,8 @@ func (c *client) post(ctx context.Context, path string, in, out any) error {
 	return c.do(ctx, http.MethodPost, path, in, out)
 }
 
+// do sends one request and decodes the answer. A body over maxBytes is an error,
+// not a truncated read, since half a JSON document is of no use to the caller.
 func (c *client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {

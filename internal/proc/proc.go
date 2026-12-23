@@ -103,7 +103,8 @@ func Run(ctx context.Context, o Options) *Result {
 		Truncated:  stdout.Truncated() || stderr.Truncated(),
 		RawStdout:  raw,
 	}
-	// Tell "ran out of time" from "the caller went away".
+	// Both the timeout and the caller going away end cctx. Only the caller's own
+	// context tells them apart: it is still live when the run just timed out.
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		res.TimedOut = true
 	} else if ctx.Err() != nil {

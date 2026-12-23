@@ -218,6 +218,7 @@ func (b *cappedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// statusKey is the context key withStatus keeps its recorder under.
 type statusKey struct{}
 
 // statusRecorder holds the status of the last response to a request made
@@ -280,6 +281,9 @@ func (s *service) discover(ctx context.Context) ([]caldav.Calendar, error) {
 	return events, nil
 }
 
+// discoverFromPrincipal follows the standard discovery chain from the configured
+// URL: the account's principal (RFC 5397), its calendar home set and the
+// calendars in it (RFC 4791).
 func (s *service) discoverFromPrincipal(ctx context.Context) ([]caldav.Calendar, error) {
 	principal, err := s.client.FindCurrentUserPrincipal(ctx)
 	if err != nil {
@@ -341,6 +345,9 @@ func (s *service) resolveCalendar(ctx context.Context, ref string) (caldav.Calen
 	return pickCalendar(cals, ref)
 }
 
+// notFoundError says that no calendar matches a reference. resolveCalendar
+// discovers the calendars again on this one only: a reference that matches
+// several would be just as ambiguous in a fresh list.
 type notFoundError struct{ msg string }
 
 func (e *notFoundError) Error() string { return e.msg }
@@ -350,6 +357,9 @@ func isNotFound(err error) bool {
 	return errors.As(err, &nf)
 }
 
+// pickCalendar finds the calendar ref names among cals. A path is unique, so it
+// wins over any name; a name several calendars share is an error that lists
+// their paths.
 func pickCalendar(cals []caldav.Calendar, ref string) (caldav.Calendar, error) {
 	ref = strings.TrimSpace(ref)
 	var byName []caldav.Calendar

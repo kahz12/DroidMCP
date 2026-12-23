@@ -129,7 +129,8 @@ func TestRetimeSeriesMovesItsExceptions(t *testing.T) {
 			b := startServer(t)
 			b.seedSeries(t,
 				[]string{"DTSTART" + form.start, "DTEND" + form.end, "SUMMARY:S", "RRULE:FREQ=WEEKLY;UNTIL=" + form.until + ";BYDAY=MO", "EXDATE" + form.except},
-				// Renamed only, moved to the afternoon, and made longer.
+				// One instance with only its name changed, one moved to the
+				// afternoon and one that lasts longer than the series.
 				[]string{"RECURRENCE-ID;TZID=Europe/Madrid:20261116T100000", "DTSTART;TZID=Europe/Madrid:20261116T100000", "DTEND;TZID=Europe/Madrid:20261116T110000", "SUMMARY:Renamed"},
 				[]string{"RECURRENCE-ID:20261123T090000Z", "DTSTART;TZID=Europe/Madrid:20261123T160000", "DTEND;TZID=Europe/Madrid:20261123T170000", "SUMMARY:Moved"},
 				[]string{"RECURRENCE-ID;TZID=Europe/Madrid:20261130T100000", "DTSTART;TZID=Europe/London:20261130T090000", "DURATION:PT3H", "SUMMARY:Long"},
@@ -142,7 +143,7 @@ func TestRetimeSeriesMovesItsExceptions(t *testing.T) {
 				"2026-11-30T10:00:00+01:00/2026-11-30T13:00:00+01:00 Long",
 				"2026-12-07T10:00:00+01:00/2026-12-07T11:00:00+01:00 S",
 				"2026-12-14T10:00:00+01:00/2026-12-14T11:00:00+01:00 S")
-			// Later in the day, and then earlier than it was.
+			// Moved to noon, and from there to a time before the original 10:00.
 			for _, c := range []struct{ start, clock, end, long string }{
 				{"2026-12-07T12:00", "12:00:00", "12:30:00", "15:00:00"},
 				{"2026-12-07T08:15", "08:15:00", "08:45:00", "11:15:00"},

@@ -260,11 +260,11 @@ func eventSpan(startArg, endArg string, durMinutes int, hasDur bool, loc *time.L
 	return start, end, allDay, nil
 }
 
-// setTimes writes DTSTART and DTEND (dropping any DURATION). An all-day event
-// gets DATE values. A timed one keeps the zone its DTSTART already names when
-// that zone is known, so a recurring series stays on local wall-clock time
-// across daylight-saving changes; otherwise it is written in UTC, which needs
-// no VTIMEZONE.
+// setTimes writes DTSTART and DTEND (dropping any DURATION) of an event that
+// does not recur; setSpan does it for a series. An all-day event gets DATE
+// values. A timed one keeps the zone its DTSTART already names when that zone
+// is known, so clients go on showing it in the zone it was created in; otherwise
+// it is written in UTC, which needs no VTIMEZONE.
 func setTimes(ev *ical.Component, start, end time.Time, allDay bool, loc *time.Location) {
 	ev.Props.Del(ical.PropDuration)
 	if allDay {

@@ -109,9 +109,10 @@ func (l *limiter) admit(tool string) (ok bool, scope string, wait time.Duration)
 	return true, "", 0
 }
 
-// middleware refuses a tool call over its limit with an error result the
-// calling model can read, rather than a protocol error, so it can wait and
-// retry instead of treating the server as broken.
+// middleware refuses a tool call over its limit with an error result rather
+// than a protocol error. The result reaches the caller as the tool's answer, so
+// it can wait the time it names and retry; a protocol error would read as the
+// server being unavailable.
 func (l *limiter) middleware(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		tool := req.Params.Name
