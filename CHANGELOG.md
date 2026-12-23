@@ -3,7 +3,7 @@
 Notable changes to DroidMCP. Versions follow the git tags; each tagged release
 ships one ARM64 binary per server plus a cosign-signed `SHA256SUMS`.
 
-## [Unreleased]
+## [0.4.3] — 2026-12-23
 
 Fixes from a second review of the whole codebase, most of them in what the
 servers hand to the programs they run and in `mcp-calendar`'s recurring events.
@@ -389,7 +389,7 @@ server on a real device (Android 15, Termux) with an MCP client.
 [v0.1.0](https://github.com/kahz12/DroidMCP/releases/tag/v0.1.0) are described
 on their GitHub release pages.
 
-[Unreleased]: https://github.com/kahz12/DroidMCP/compare/v0.4.2...HEAD
+[0.4.3]: https://github.com/kahz12/DroidMCP/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/kahz12/DroidMCP/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/kahz12/DroidMCP/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kahz12/DroidMCP/compare/v0.3.0...v0.4.0
