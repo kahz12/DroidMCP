@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
 	github.com/emersion/go-ical v0.0.0-20261112170022-46c5b53a1723
-	github.com/emersion/go-webdav v0.8.1
+	github.com/emersion/go-webdav v0.8.2
 	github.com/google/go-github/v60 v60.0.0
 	github.com/mark3labs/mcp-go v1.10.0
 	github.com/spf13/viper v1.21.0
